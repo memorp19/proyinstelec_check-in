@@ -1,0 +1,396 @@
+import { describe, it, expect } from "vitest";
+import { calcularCotizacion, faltaTipoCambio, montosDeBloques } from "@/src/lib/cotizador";
+import type { EntradaCotizacion, Partida } from "@/src/lib/cotizador";
+
+/**
+ * Las reglas del modo «Totales por partida», una por una. Los casos reales
+ * —la 280, la 249 y la 078— están en `casos-dorados-por-partida.test.ts`.
+ */
+
+/** Una partida de un solo concepto, sin utilidad. */
+const partida = (id: string, costo: number, extra: Partial<Partida> = {}): Partida => ({
+  id,
+  titulo: `Partida ${id}`,
+  cantidad: 1,
+  conceptos: [{ codigo: id, cantidad: 1, costo }],
+  ...extra,
+});
+
+const porPartida = (partidas: Partida[], extra: Partial<EntradaCotizacion> = {}): EntradaCotizacion => ({
+  modo: "POR_PARTIDA",
+  moneda: "MXN",
+  tipoCambio: { valor: 20, origen: "BANXICO" },
+  partidas,
+  ...extra,
+});
+
+const de = (r: ReturnType<typeof calcularCotizacion>, id: string) => r.partidas.find((p) => p.id === id)!;
+
+describe("modo general: lo de cada partida se ignora", () => {
+  const base: EntradaCotizacion = {
+    moneda: "MXN",
+    asesoriaPct: 10,
+    tipoCambio: { valor: 20, origen: "BANXICO" },
+    partidas: [partida("A", 1000), partida("B", 3000)],
+  };
+
+  it("la moneda, el % de cada partida y la marca de alternativas no mueven nada", () => {
+    const conDatos = calcularCotizacion({
+      ...base,
+      alternativas: true,
+      partidas: [partida("A", 1000, { moneda: "USD", asesoriaPct: 0 }), partida("B", 3000, { asesoriaPct: 50 })],
+    });
+    const sinDatos = calcularCotizacion(base);
+    expect(conDatos.partidas.map((p) => p.total)).toEqual(sinDatos.partidas.map((p) => p.total));
+    expect(conDatos.bloques).toEqual(sinDatos.bloques);
+    expect(conDatos.alternativas).toBe(false);
+    expect(conDatos.partidas.map((p) => [p.moneda, p.asesoriaPct])).toEqual([["MXN", 10], ["MXN", 10]]);
+  });
+
+  it("un solo bloque, igual a los totales de siempre, y el monto en su moneda", () => {
+    const r = calcularCotizacion(base);
+    expect(r.modo).toBe("GENERAL");
+    expect(r.bloques).toEqual([
+      { moneda: "MXN", partidas: ["A", "B"], subtotal: r.subtotal, iva: r.iva, total: r.total },
+    ]);
+    expect(r.montos).toEqual({ MXN: r.total, USD: null });
+  });
+
+  it("sin partidas también hay un bloque, en ceros", () => {
+    const r = calcularCotizacion({ moneda: "USD", partidas: [] });
+    expect(r.bloques).toEqual([{ moneda: "USD", partidas: [], subtotal: 0, iva: 0, total: 0 }]);
+    expect(r.montos).toEqual({ MXN: null, USD: 0 });
+  });
+
+  it("nunca falta el tipo de cambio para revisión, ni con partidas marcadas en USD", () => {
+    const e: EntradaCotizacion = { moneda: "MXN", partidas: [partida("A", 1000, { moneda: "USD" })] };
+    expect(faltaTipoCambio(e)).toBe(false);
+  });
+});
+
+describe("la moneda de cada partida", () => {
+  it("sin la suya, hereda la de la cotización", () => {
+    const r = calcularCotizacion(porPartida([partida("A", 100), partida("B", 100, { moneda: "USD" })]));
+    expect(r.partidas.map((p) => p.moneda)).toEqual(["MXN", "USD"]);
+  });
+
+  it("un concepto en dólares dentro de una partida en pesos se multiplica por el tipo de cambio", () => {
+    const r = calcularCotizacion(
+      porPartida([partida("A", 0, { conceptos: [{ codigo: "X", cantidad: 1, costo: 100, monedaCosto: "USD" }] })]),
+    );
+    expect(de(r, "A").costoTotal).toBe(2000);
+  });
+
+  it("un concepto en pesos dentro de una partida en dólares se divide", () => {
+    const r = calcularCotizacion(
+      porPartida([
+        partida("A", 0, { moneda: "USD", conceptos: [{ codigo: "X", cantidad: 1, costo: 2000, monedaCosto: "MXN" }] }),
+      ]),
+    );
+    expect(de(r, "A").costoTotal).toBe(100);
+  });
+
+  it("un concepto en la moneda de su partida no se convierte, aunque la cotización sea de otra", () => {
+    const r = calcularCotizacion(
+      porPartida([partida("A", 0, { moneda: "USD", conceptos: [{ codigo: "X", cantidad: 1, costo: 50, monedaCosto: "USD" }] })]),
+    );
+    expect(de(r, "A").costoTotal).toBe(50);
+  });
+});
+
+describe("la asesoría de cada partida", () => {
+  const r = calcularCotizacion(
+    porPartida(
+      [
+        partida("HEREDA", 1000),
+        partida("NULA", 1000, { asesoriaPct: null }),
+        partida("CERO", 1000, { asesoriaPct: 0 }),
+        partida("PROPIA", 1000, { asesoriaPct: 17 }),
+      ],
+      { asesoriaPct: 10 },
+    ),
+  );
+
+  it("sin la suya hereda la de la cotización; nunca cae a 0 por omisión", () => {
+    expect(de(r, "HEREDA").asesoria).toBe(100);
+    expect(de(r, "NULA").asesoria).toBe(100);
+  });
+
+  it("un 0 escrito es 0, y un porcentaje propio manda", () => {
+    expect(de(r, "CERO").asesoria).toBe(0);
+    expect(de(r, "PROPIA").asesoria).toBe(170);
+    expect(r.partidas.map((p) => p.asesoriaPct)).toEqual([10, 10, 0, 17]);
+  });
+
+  it("es su porcentaje sobre su costo, sin repartir nada entre partidas", () => {
+    // En general, el 10 % de 1,000 + 3,000 se repartiría en proporción; aquí
+    // cada una lleva el suyo y no depende de las demás.
+    const sola = calcularCotizacion(porPartida([partida("A", 1234.56, { asesoriaPct: 7 })]));
+    const acompanada = calcularCotizacion(
+      porPartida([partida("A", 1234.56, { asesoriaPct: 7 }), partida("B", 99999, { asesoriaPct: 30 })]),
+    );
+    expect(de(sola, "A").asesoria).toBe(86.42);
+    expect(de(acompanada, "A").asesoria).toBe(86.42);
+  });
+
+  it("el ajuste queda fuera de su base, como en la 277", () => {
+    const r2 = calcularCotizacion(porPartida([partida("A", 1000, { asesoriaPct: 10, ajuste: 0.39 })]));
+    expect(de(r2, "A").asesoria).toBe(100);
+    expect(de(r2, "A").total).toBe(1100.39);
+  });
+
+  it("fuera de 0 a 100 avisa, diciendo de qué partida", () => {
+    const r2 = calcularCotizacion(porPartida([partida("A", 1000, { orden: 3, asesoriaPct: 120 })]));
+    expect(r2.avisos).toContain("La asesoría de la partida 3 es 120 %, fuera del rango razonable de 0 a 100. Revísala.");
+  });
+
+  it("negativa no resta: se queda en 0, como la general", () => {
+    const r2 = calcularCotizacion(porPartida([partida("A", 1000, { asesoriaPct: -5 })]));
+    expect(de(r2, "A").asesoria).toBe(0);
+  });
+
+  it("sobre un costo en negativo tampoco: no hay asesoría que cobrar sobre una pérdida", () => {
+    const r2 = calcularCotizacion(porPartida([partida("A", -1000, { asesoriaPct: 10 })]));
+    expect(de(r2, "A").asesoria).toBe(0);
+  });
+
+  it("si el porcentaje fuera de rango es el heredado, avisa una vez, el general", () => {
+    const r2 = calcularCotizacion(porPartida([partida("A", 1000), partida("B", 1000)], { asesoriaPct: 120 }));
+    expect(r2.avisos.filter((a) => a.includes("asesoría"))).toEqual([
+      "La asesoría es 120 %, fuera del rango razonable de 0 a 100. Revísala.",
+    ]);
+  });
+});
+
+describe("los bloques de totales", () => {
+  it("sin la marca, uno por moneda, en el orden en que aparecen", () => {
+    const r = calcularCotizacion(
+      porPartida([
+        partida("U1", 100, { moneda: "USD" }),
+        partida("M1", 1000),
+        partida("U2", 200, { moneda: "USD" }),
+        partida("M2", 3000),
+      ]),
+    );
+    expect(r.bloques!.map((b) => [b.moneda, b.partidas])).toEqual([
+      ["USD", ["U1", "U2"]],
+      ["MXN", ["M1", "M2"]],
+    ]);
+  });
+
+  it("todo en una moneda es un solo bloque", () => {
+    const r = calcularCotizacion(porPartida([partida("A", 1000), partida("B", 3000)]));
+    expect(r.bloques).toEqual([{ moneda: "MXN", partidas: ["A", "B"], subtotal: 4000, iva: 640, total: 4640 }]);
+  });
+
+  it("con la marca, uno por partida, aunque compartan moneda", () => {
+    const r = calcularCotizacion(porPartida([partida("A", 1000), partida("B", 3000)], { alternativas: true }));
+    expect(r.alternativas).toBe(true);
+    expect(r.bloques!.map((b) => b.partidas)).toEqual([["A"], ["B"]]);
+  });
+
+  it("el IVA va sobre el subtotal del bloque, no partida por partida", () => {
+    // 100.03 × 16 % = 16.0048 → 16.00 cada una; 200.06 × 16 % = 32.0096 → 32.01.
+    const r = calcularCotizacion(porPartida([partida("A", 100.03), partida("B", 100.03)]));
+    expect(r.bloques![0]).toMatchObject({ subtotal: 200.06, iva: 32.01, total: 232.07 });
+  });
+
+  it("el subtotal del bloque es la suma de los importes que ve el cliente", () => {
+    // 1,000 en 3 piezas: unitario 333.33, importe 999.99.
+    const r = calcularCotizacion(porPartida([partida("A", 1000, { cantidad: 3 }), partida("B", 0.01)]));
+    expect(r.bloques![0].subtotal).toBe(1000);
+  });
+
+  it("usa el IVA de la versión", () => {
+    const r = calcularCotizacion(porPartida([partida("A", 1000)], { ivaPct: 8 }));
+    expect(r.bloques![0].iva).toBe(80);
+  });
+
+  it("un bloque en negativo avisa con su moneda", () => {
+    const r = calcularCotizacion(porPartida([partida("A", 100, { moneda: "USD", ajuste: -300 })]));
+    expect(r.avisos).toContain("El subtotal en USD cierra en -200.00, en negativo. Así no es cobrable.");
+  });
+
+  it("sin partidas no hay bloques ni montos", () => {
+    const r = calcularCotizacion(porPartida([]));
+    expect(r.bloques).toEqual([]);
+    expect(r.montos).toEqual({ MXN: null, USD: null });
+    expect([r.moneda, r.subtotal, r.iva, r.total]).toEqual(["MXN", 0, 0, 0]);
+  });
+});
+
+describe("el monto de cada moneda", () => {
+  const partidas = [
+    partida("M1", 1000),
+    partida("M2", 3000),
+    partida("U1", 100, { moneda: "USD" }),
+    partida("U2", 50, { moneda: "USD" }),
+  ];
+
+  it("sin la marca, la suma de cada moneda: el total de su bloque", () => {
+    const r = calcularCotizacion(porPartida(partidas));
+    expect(r.montos).toEqual({ MXN: 4640, USD: 174 });
+  });
+
+  it("con la marca, la partida mayor de cada moneda", () => {
+    const r = calcularCotizacion(porPartida(partidas, { alternativas: true }));
+    expect(r.montos).toEqual({ MXN: 3480, USD: 116 });
+  });
+
+  it("una moneda sin partidas queda vacía, no en cero", () => {
+    const r = calcularCotizacion(porPartida([partida("U1", 100, { moneda: "USD" })]));
+    expect(r.montos).toEqual({ MXN: null, USD: 116 });
+  });
+
+  it("montosDeBloques toma el mayor de cada moneda", () => {
+    expect(
+      montosDeBloques([
+        { moneda: "MXN", partidas: ["a"], subtotal: 0, iva: 0, total: 10 },
+        { moneda: "MXN", partidas: ["b"], subtotal: 0, iva: 0, total: 30 },
+        { moneda: "MXN", partidas: ["c"], subtotal: 0, iva: 0, total: 20 },
+      ]),
+    ).toEqual({ MXN: 30, USD: null });
+  });
+});
+
+describe("los totales sueltos en modo por partida", () => {
+  it("son el bloque de la moneda de la cotización, y su costo solo el de esas partidas", () => {
+    const r = calcularCotizacion(
+      porPartida([partida("U1", 100, { moneda: "USD" }), partida("M1", 1000), partida("M2", 3000)], { asesoriaPct: 10 }),
+    );
+    expect([r.moneda, r.subtotal, r.iva, r.total]).toEqual(["MXN", 4400, 704, 5104]);
+    expect([r.costoTotal, r.asesoria]).toEqual([4000, 400]);
+  });
+
+  it("con alternativas, la partida mayor de esa moneda", () => {
+    const r = calcularCotizacion(porPartida([partida("A", 1000), partida("B", 3000)], { alternativas: true }));
+    expect([r.subtotal, r.costoTotal]).toEqual([3000, 3000]);
+  });
+
+  it("si dos alternativas empatan, la primera", () => {
+    // Las dos cierran en 1,000, pero la segunda cuesta 900 y se ajusta.
+    const r = calcularCotizacion(
+      porPartida([partida("A", 1000), partida("B", 900, { ajuste: 100 })], { alternativas: true }),
+    );
+    expect([r.subtotal, r.costoTotal]).toEqual([1000, 1000]);
+  });
+
+  it("si no hay partidas en la moneda de la cotización, la primera que haya", () => {
+    const r = calcularCotizacion(porPartida([partida("U1", 100, { moneda: "USD" })]));
+    expect([r.moneda, r.subtotal]).toEqual(["USD", 100]);
+  });
+});
+
+describe("los gastos en modo por partida", () => {
+  const conGasto = (extra: Partial<EntradaCotizacion> = {}) =>
+    porPartida(
+      [partida("U1", 100, { moneda: "USD" }), partida("U2", 100, { moneda: "USD" }), partida("M1", 1000)],
+      { gastos: [{ codigo: "G", cantidad: 1, costo: 900 }], reparto: "IGUAL", ...extra },
+    );
+
+  it("sin tipo de cambio, varias partidas fuera del reparto se nombran juntas", () => {
+    const r = calcularCotizacion(conGasto({ tipoCambio: undefined }));
+    expect(de(r, "M1").gastoAsignado).toBe(900);
+    expect(r.avisos).toContain(
+      "Los gastos están en MXN y no hay tipo de cambio: las partidas 1, 2 no reciben gastos generales. " +
+        "Se repartieron entre las de MXN.",
+    );
+  });
+
+  it("si ninguna puede recibirlos, se dice que quedaron sin repartir", () => {
+    const r = calcularCotizacion(
+      porPartida([partida("U1", 100, { moneda: "USD" })], {
+        tipoCambio: undefined,
+        gastos: [{ codigo: "G", cantidad: 1, costo: 900 }],
+      }),
+    );
+    expect(de(r, "U1").gastoAsignado).toBe(0);
+    expect(r.avisos).toContain(
+      "Los gastos están en MXN y no hay tipo de cambio: la partida 1 no recibe gastos generales. " +
+        "Quedaron sin repartir.",
+    );
+  });
+
+  it("un gasto dirigido a una partida de otra moneda se convierte", () => {
+    const r = calcularCotizacion(
+      porPartida([partida("U1", 100, { moneda: "USD" })], {
+        gastos: [{ codigo: "G", cantidad: 1, costo: 900, destino: { partida: "U1" } }],
+      }),
+    );
+    expect(de(r, "U1").gastoAsignado).toBe(45);
+  });
+
+  it("sin tipo de cambio, el gasto dirigido queda fuera y se avisa", () => {
+    const r = calcularCotizacion(
+      porPartida([partida("U1", 100, { moneda: "USD" })], {
+        tipoCambio: undefined,
+        gastos: [{ codigo: "G", cantidad: 1, costo: 900, destino: { partida: "U1" } }],
+      }),
+    );
+    expect(de(r, "U1").gastoAsignado).toBe(0);
+    expect(r.avisos).toContain(
+      "Los gastos dirigidos a la partida 1 están en MXN y ella cierra en USD. " +
+        "Sin tipo de cambio no se pueden convertir: quedaron fuera.",
+    );
+  });
+
+  it("gastos en dólares para una partida en pesos se multiplican", () => {
+    const r = calcularCotizacion(conGasto({ monedaGastos: "USD", gastos: [{ codigo: "G", cantidad: 1, costo: 30 }] }));
+    expect(de(r, "M1").gastoAsignado).toBe(200);
+    expect(de(r, "U1").gastoAsignado).toBe(10);
+  });
+
+  it("proporcional con gastos en dólares: la partida en pesos pesa dividida", () => {
+    // Pesos en USD: 100, 100 y 1,000 / 20 = 50 → 250 USD se reparten 100, 100 y 50.
+    const r = calcularCotizacion(
+      conGasto({ monedaGastos: "USD", reparto: "PROPORCIONAL", gastos: [{ codigo: "G", cantidad: 1, costo: 250 }] }),
+    );
+    expect([de(r, "U1").gastoAsignado, de(r, "U2").gastoAsignado]).toEqual([100, 100]);
+    expect(de(r, "M1").gastoAsignado).toBe(1000);
+  });
+
+  it("si todas renuncian a los generales, se avisa que quedaron sin repartir", () => {
+    const r = calcularCotizacion(
+      porPartida([partida("M1", 1000, { recibeGastosGenerales: false })], {
+        gastos: [{ codigo: "G", cantidad: 1, costo: 900 }],
+      }),
+    );
+    expect(de(r, "M1").gastoAsignado).toBe(0);
+    expect(r.avisos).toEqual(["Hay gastos generales y ninguna partida los recibe. Quedaron sin repartir."]);
+  });
+
+  it("una partida que no recibe generales sigue fuera, tenga o no tipo de cambio", () => {
+    const r = calcularCotizacion(
+      porPartida([partida("U1", 100, { moneda: "USD", recibeGastosGenerales: false }), partida("M1", 1000)], {
+        gastos: [{ codigo: "G", cantidad: 1, costo: 900 }],
+      }),
+    );
+    expect(de(r, "U1").gastoAsignado).toBe(0);
+    expect(de(r, "M1").gastoAsignado).toBe(900);
+    expect(r.avisos.some((a) => a.includes("no hay tipo de cambio"))).toBe(false);
+  });
+});
+
+describe("el tipo de cambio para mandar a revisión", () => {
+  it("falta si hay una partida en USD y ningún tipo", () => {
+    expect(faltaTipoCambio(porPartida([partida("U1", 100, { moneda: "USD" })], { tipoCambio: undefined }))).toBe(true);
+  });
+
+  it("también si la partida hereda el USD de la cotización", () => {
+    expect(faltaTipoCambio(porPartida([partida("A", 100)], { moneda: "USD", tipoCambio: undefined }))).toBe(true);
+  });
+
+  it("un tipo en 0 no cuenta como capturado", () => {
+    expect(faltaTipoCambio(porPartida([partida("U1", 100, { moneda: "USD" })], { tipoCambio: { valor: 0, origen: "BANXICO" } }))).toBe(true);
+  });
+
+  it("todo en pesos no lo necesita", () => {
+    expect(faltaTipoCambio(porPartida([partida("A", 100)], { tipoCambio: undefined }))).toBe(false);
+  });
+
+  it("con tipo capturado, no falta y no avisa", () => {
+    const e = porPartida([partida("U1", 100, { moneda: "USD" })]);
+    expect(faltaTipoCambio(e)).toBe(false);
+    expect(calcularCotizacion(e).avisos).toEqual([]);
+  });
+});

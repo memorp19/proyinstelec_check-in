@@ -9,12 +9,15 @@
  * firmado.
  */
 import type {
+  BloqueDeTotales,
   Concepto,
   ConceptoCalculado,
   EntradaCotizacion,
   Esfuerzo,
   Gasto,
   GastoCalculado,
+  Moneda,
+  MontosPorMoneda,
   Partida,
   PartidaCalculada,
   ResultadoCotizacion,
@@ -290,6 +293,41 @@ function repartir(total: number, pesos: number[]): number[] {
   return partes;
 }
 
+/**
+ * Si a esta cotización le falta el tipo de cambio para poder mandarse a
+ * revisión: en `POR_PARTIDA`, alguna partida en USD y ningún tipo capturado.
+ *
+ * Es una regla de negocio y no solo de cálculo —una partida en dólares sin
+ * nada que convertir calcula bien igual—: el tipo de cambio de la versión es
+ * parte de lo que se revisa y se congela. La usan el aviso del motor y, en el
+ * servidor, «Mandar a revisión».
+ */
+export function faltaTipoCambio(entrada: EntradaCotizacion): boolean {
+  if (entrada.modo !== "POR_PARTIDA") return false;
+  const tc = entrada.tipoCambio?.valor;
+  if (tc && tc > 0) return false;
+  return entrada.partidas.some((p) => (p.moneda ?? entrada.moneda) === "USD");
+}
+
+/**
+ * El monto de cada moneda a partir de los bloques: el total del bloque mayor
+ * de esa moneda.
+ *
+ * Una sola regla sirve para los tres casos porque los bloques ya vienen
+ * agrupados como toca: en `GENERAL` hay uno; en `POR_PARTIDA` sin marca hay
+ * uno por moneda, así que «el mayor» es el único; y con la marca de
+ * alternativas hay uno por partida, así que es la partida mayor —la que más
+ * podría entrar—, no la suma de opciones que se excluyen entre sí.
+ */
+export function montosDeBloques(bloques: BloqueDeTotales[]): MontosPorMoneda {
+  const montos: MontosPorMoneda = { MXN: null, USD: null };
+  for (const b of bloques) {
+    const actual = montos[b.moneda];
+    if (actual === null || b.total > actual) montos[b.moneda] = b.total;
+  }
+  return montos;
+}
+
 export function calcularCotizacion(entrada: EntradaCotizacion): ResultadoCotizacion {
   const avisos: string[] = [];
   const moneda = entrada.moneda;
@@ -300,6 +338,19 @@ export function calcularCotizacion(entrada: EntradaCotizacion): ResultadoCotizac
   const reparto = entrada.reparto ?? "IGUAL";
   const asesoriaPct = Number(entrada.asesoriaPct) || 0;
   const baseNodos = entrada.baseNodosPorOmision || BASE_NODOS_POR_OMISION;
+
+  // En `GENERAL` la moneda y la asesoría de cada partida se ignoran: todas
+  // cierran en la de la cotización, con el porcentaje global. Así una
+  // cotización que vuelve de «Totales por partida» calcula igual que si nunca
+  // hubiera salido.
+  const porPartida = entrada.modo === "POR_PARTIDA";
+  const alternativas = porPartida && entrada.alternativas === true;
+  const monedaDe = (p: Partida): Moneda => (porPartida && p.moneda) || moneda;
+  // `null` y `undefined` heredan; un 0 escrito es 0.
+  const asesoriaDe = (p: Partida): number =>
+    porPartida && p.asesoriaPct !== undefined && p.asesoriaPct !== null
+      ? Number(p.asesoriaPct) || 0
+      : asesoriaPct;
 
   if (entrada.tipoCambio?.origen === "PREFERENTE" && !entrada.tipoCambio.motivo?.trim()) {
     avisos.push("El tipo de cambio preferente no trae motivo. Sin él nadie puede revisarlo.");
@@ -323,9 +374,19 @@ export function calcularCotizacion(entrada: EntradaCotizacion): ResultadoCotizac
   }
 
   // ── 1. Los conceptos de cada partida ────────────────────────────────────────
+  // Cada concepto se convierte a la moneda DE SU PARTIDA: en la 078, los
+  // servicios cotizados en dólares entran en partidas que cierran en pesos.
   const partidas = entrada.partidas.map((p: Partida, i): PartidaCalculada => {
+    const monedaPartida = monedaDe(p);
+    const pctPartida = asesoriaDe(p);
+    if (porPartida && p.asesoriaPct !== undefined && p.asesoriaPct !== null && (pctPartida > 100 || pctPartida < 0)) {
+      avisos.push(
+        `La asesoría de la partida ${p.orden ?? i + 1} es ${pctPartida} %, fuera del rango razonable de ` +
+          "0 a 100. Revísala.",
+      );
+    }
     const conceptos = p.conceptos.map((c) =>
-      calcularConcepto(c, moneda, tipoCambio, baseNodos, avisos),
+      calcularConcepto(c, monedaPartida, tipoCambio, baseNodos, avisos),
     );
     const costoConceptos = redondear(conceptos.reduce((s, c) => s + c.importe, 0));
     const netoConceptos = redondear(
@@ -343,6 +404,8 @@ export function calcularCotizacion(entrada: EntradaCotizacion): ResultadoCotizac
       titulo: p.titulo,
       cantidad: Number(p.cantidad) || 0,
       unidad: p.unidad,
+      moneda: monedaPartida,
+      asesoriaPct: pctPartida,
       conceptos,
       costoConceptos,
       utilidadConceptos: redondear(costoConceptos - netoConceptos),
@@ -386,18 +449,49 @@ export function calcularCotizacion(entrada: EntradaCotizacion): ResultadoCotizac
   }
 
   // ── 3. El reparto de los generales, ANTES de convertir ─────────────────────
-  const reciben = partidas.filter(
+  const quierenRecibir = partidas.filter(
     (p) => entrada.partidas.find((e) => e.id === p.id)?.recibeGastosGenerales !== false,
   );
-  if (poolGeneral > 0 && reciben.length === 0) {
+  if (poolGeneral > 0 && quierenRecibir.length === 0) {
     avisos.push("Hay gastos generales y ninguna partida los recibe. Quedaron sin repartir.");
   }
+
+  // En `POR_PARTIDA`, sin tipo de cambio una partida de otra moneda no puede
+  // recibir gastos: convertírselos daría 0 y ese dinero se perdería. Sale del
+  // reparto y las demás se lo llevan, como en el ERP viejo (`COT_03:646-662`).
+  // Ese precio tampoco se congela: sin tipo de cambio no se manda a revisión
+  // (`faltaTipoCambio`).
+  const sinConversion = (p: PartidaCalculada): boolean =>
+    porPartida && p.moneda !== monedaGastos && !tipoCambio;
+  const reciben = quierenRecibir.filter((p) => !sinConversion(p));
+  const fuera = quierenRecibir.filter(sinConversion);
+  if (poolGeneral > 0 && fuera.length > 0) {
+    avisos.push(
+      `Los gastos están en ${monedaGastos} y no hay tipo de cambio: ` +
+        `${fuera.length === 1 ? "la partida" : "las partidas"} ${fuera.map((p) => p.orden).join(", ")} ` +
+        `no ${fuera.length === 1 ? "recibe" : "reciben"} gastos generales. ` +
+        (reciben.length > 0 ? `Se repartieron entre las de ${monedaGastos}.` : "Quedaron sin repartir."),
+    );
+  }
+
+  /**
+   * El peso de una partida en el reparto proporcional, medido EN LA MONEDA DE
+   * LOS GASTOS (el `pesoGasto` del ERP viejo, `COT_03:664-671`). Comparar
+   * dólares con pesos tal cual haría que una partida de 1,000 USD pesara menos
+   * que una de 5,000 MXN. No se redondea: solo es un peso.
+   */
+  const peso = (p: PartidaCalculada): number => {
+    if (!porPartida || p.moneda === monedaGastos) return p.costoConceptos;
+    // Las que no tienen tipo de cambio ya salieron del reparto.
+    if (!tipoCambio) return 0;
+    return monedaGastos === "MXN" ? p.costoConceptos * tipoCambio : p.costoConceptos / tipoCambio;
+  };
 
   const repartoGeneral = new Map<string, number>();
   if (poolGeneral > 0 && reciben.length > 0) {
     let partes: number[];
     if (reparto === "PROPORCIONAL") {
-      partes = repartir(poolGeneral, reciben.map((p) => p.costoConceptos));
+      partes = repartir(poolGeneral, reciben.map(peso));
     } else if (reparto === "MANUAL") {
       partes = reciben.map((p) =>
         redondear(Number(entrada.partidas.find((e) => e.id === p.id)?.gastoManual) || 0),
@@ -415,13 +509,13 @@ export function calcularCotizacion(entrada: EntradaCotizacion): ResultadoCotizac
     reciben.forEach((p, i) => repartoGeneral.set(p.id, partes[i]));
   }
 
-  // ── 4. Y ahora sí, la conversión ───────────────────────────────────────────
-  const convertir = (monto: number): number => {
-    if (monedaGastos === moneda || monto === 0) return monto;
+  // ── 4. Y ahora sí, la conversión, a la moneda de cada partida ──────────────
+  const convertir = (monto: number, destino: Moneda): number => {
+    if (monedaGastos === destino || monto === 0) return monto;
     if (!tipoCambio) return 0;
     return redondear(monedaGastos === "USD" ? monto * tipoCambio : monto / tipoCambio);
   };
-  if (monedaGastos !== moneda && !tipoCambio && (poolGeneral > 0 || asignadoDirecto.size > 0)) {
+  if (!porPartida && monedaGastos !== moneda && !tipoCambio && (poolGeneral > 0 || asignadoDirecto.size > 0)) {
     avisos.push(
       `Los gastos están en ${monedaGastos} y la cotización cierra en ${moneda}. ` +
         "Sin tipo de cambio no se pueden repartir: quedaron fuera.",
@@ -429,9 +523,18 @@ export function calcularCotizacion(entrada: EntradaCotizacion): ResultadoCotizac
   }
 
   for (const p of partidas) {
+    const destino = p.moneda ?? moneda;
     const general = repartoGeneral.get(p.id) ?? 0;
     const directo = asignadoDirecto.get(p.id) ?? 0;
-    p.gastoAsignado = redondear(convertir(general) + convertir(directo));
+    // Un gasto dirigido no tiene a quién más ir: sin tipo de cambio se pierde,
+    // y hay que decirlo.
+    if (porPartida && directo > 0 && destino !== monedaGastos && !tipoCambio) {
+      avisos.push(
+        `Los gastos dirigidos a la partida ${p.orden} están en ${monedaGastos} y ella cierra en ` +
+          `${destino}. Sin tipo de cambio no se pueden convertir: quedaron fuera.`,
+      );
+    }
+    p.gastoAsignado = redondear(convertir(general, destino) + convertir(directo, destino));
     p.costoTotal = redondear(p.costoConceptos + p.gastoAsignado);
     // El costo limpio: los conceptos sin su utilidad, más los mismos gastos.
     // Los gastos ya traen la suya aplicada en `calcularGasto` y aquí no se
@@ -445,12 +548,24 @@ export function calcularCotizacion(entrada: EntradaCotizacion): ResultadoCotizac
   // que reproduce la práctica manual de poner el mismo % a cada partida: un
   // porcentaje plano sobre cada base es idéntico a repartir el total en
   // proporción a esas bases.
-  const baseAsesoria = redondear(partidas.reduce((s, p) => s + p.costoTotal, 0));
-  if (asesoriaPct > 0 && baseAsesoria > 0) {
-    const total = redondear(baseAsesoria * (asesoriaPct / 100));
-    partidas.forEach((p) => {
-      p.asesoria = redondear((total * p.costoTotal) / baseAsesoria);
-    });
+  //
+  // En `POR_PARTIDA` no hay nada que repartir: cada partida lleva su
+  // porcentaje sobre su propio costo (`COT_03:778-783`). Aquí el ERP viejo y
+  // este motor dan lo mismo; la diferencia IGUAL contra proporcional solo
+  // existe en `GENERAL`.
+  if (porPartida) {
+    for (const p of partidas) {
+      const pct = p.asesoriaPct ?? 0;
+      if (pct > 0 && p.costoTotal > 0) p.asesoria = redondear(p.costoTotal * (pct / 100));
+    }
+  } else {
+    const baseAsesoria = redondear(partidas.reduce((s, p) => s + p.costoTotal, 0));
+    if (asesoriaPct > 0 && baseAsesoria > 0) {
+      const total = redondear(baseAsesoria * (asesoriaPct / 100));
+      partidas.forEach((p) => {
+        p.asesoria = redondear((total * p.costoTotal) / baseAsesoria);
+      });
+    }
   }
 
   // ── 6. El total de cada partida y lo que ve el cliente ─────────────────────
@@ -496,11 +611,44 @@ export function calcularCotizacion(entrada: EntradaCotizacion): ResultadoCotizac
     }
   }
 
-  const subtotal = redondear(partidas.reduce((s, p) => s + p.importe, 0));
-  if (subtotal < 0) {
-    avisos.push(
-      `El subtotal cierra en ${subtotal.toFixed(2)}, en negativo. La cotización no es cobrable así.`,
-    );
+  // ── 7. Los bloques de totales ──────────────────────────────────────────────
+  // Lo que en el documento cierra con su propio subtotal, IVA, total y letra.
+  // En `GENERAL`, uno. En `POR_PARTIDA`, uno por moneda en el orden en que
+  // aparecen —la 078: dólares y pesos—, y con la marca de alternativas uno por
+  // partida —la 280—. MXN y USD nunca caen en el mismo.
+  const grupos: { moneda: Moneda; partidas: PartidaCalculada[] }[] = [];
+  if (!porPartida) {
+    grupos.push({ moneda, partidas });
+  } else if (alternativas) {
+    for (const p of partidas) grupos.push({ moneda: p.moneda ?? moneda, partidas: [p] });
+  } else {
+    for (const p of partidas) {
+      const m = p.moneda ?? moneda;
+      const grupo = grupos.find((g) => g.moneda === m);
+      if (grupo) grupo.partidas.push(p);
+      else grupos.push({ moneda: m, partidas: [p] });
+    }
+  }
+  const subtotalDe = (ps: PartidaCalculada[]) => redondear(ps.reduce((s, p) => s + p.importe, 0));
+
+  if (!porPartida) {
+    const subtotal = subtotalDe(partidas);
+    if (subtotal < 0) {
+      avisos.push(
+        `El subtotal cierra en ${subtotal.toFixed(2)}, en negativo. La cotización no es cobrable así.`,
+      );
+    }
+  } else if (!alternativas) {
+    // Con alternativas cada bloque es una partida, y esa ya avisa arriba.
+    for (const g of grupos) {
+      const subtotal = subtotalDe(g.partidas);
+      if (subtotal < 0) {
+        avisos.push(
+          `El subtotal en ${g.moneda} cierra en ${subtotal.toFixed(2)}, en negativo. ` +
+            "Así no es cobrable.",
+        );
+      }
+    }
   }
   // El IVA es el de la versión: una cotización vieja se reimprime con el que
   // llevaba. Sin captura, el vigente.
@@ -515,22 +663,55 @@ export function calcularCotizacion(entrada: EntradaCotizacion): ResultadoCotizac
     avisos.push(`El IVA es ${entrada.ivaPct} %, fuera del rango razonable de 0 a 100. Revísalo.`);
   }
 
-  const iva = redondear(subtotal * (ivaPct / 100));
+  // El IVA de cada bloque va sobre SU subtotal: es el que se imprime debajo de
+  // él. El de la 078 en dólares es 243,229.40 × 16 % = 38,916.70, no la suma
+  // de los IVA de sus dos partidas.
+  const bloques: BloqueDeTotales[] = grupos.map((g) => {
+    const subtotal = subtotalDe(g.partidas);
+    const iva = redondear(subtotal * (ivaPct / 100));
+    return {
+      moneda: g.moneda,
+      partidas: g.partidas.map((p) => p.id),
+      subtotal,
+      iva,
+      total: redondear(subtotal + iva),
+    };
+  });
+  const montos = montosDeBloques(bloques);
+
+  // ── 8. Los totales sueltos: el bloque que cuenta en la moneda de la cotización
+  // Ver `ResultadoCotizacion.moneda`. En `GENERAL` es el único bloque, con
+  // todas las partidas: lo mismo que siempre.
+  const monedaPrincipal = bloques.some((b) => b.moneda === moneda) ? moneda : bloques[0]?.moneda ?? moneda;
+  let principal: BloqueDeTotales | undefined;
+  for (const b of bloques) {
+    if (b.moneda === monedaPrincipal && (!principal || b.total > principal.total)) principal = b;
+  }
+  const enPrincipal = new Set(principal?.partidas ?? []);
+  const delPrincipal = partidas.filter((p) => enPrincipal.has(p.id));
+
+  if (faltaTipoCambio(entrada)) {
+    avisos.push("Hay partidas en USD y no hay tipo de cambio: así no se puede mandar a revisión.");
+  }
 
   return {
-    moneda,
+    modo: porPartida ? "POR_PARTIDA" : "GENERAL",
+    alternativas,
+    moneda: monedaPrincipal,
     ivaPct,
     partidas,
     gastos,
-    costoTotal: redondear(partidas.reduce((s, p) => s + p.costoTotal, 0)),
-    costoNeto: redondear(partidas.reduce((s, p) => s + (p.costoNeto ?? p.costoTotal), 0)),
-    utilidadConceptos: redondear(partidas.reduce((s, p) => s + (p.utilidadConceptos ?? 0), 0)),
+    costoTotal: redondear(delPrincipal.reduce((s, p) => s + p.costoTotal, 0)),
+    costoNeto: redondear(delPrincipal.reduce((s, p) => s + (p.costoNeto ?? p.costoTotal), 0)),
+    utilidadConceptos: redondear(delPrincipal.reduce((s, p) => s + (p.utilidadConceptos ?? 0), 0)),
     totalGastos,
     asesoriaPct,
-    asesoria: redondear(partidas.reduce((s, p) => s + p.asesoria, 0)),
-    subtotal,
-    iva,
-    total: redondear(subtotal + iva),
+    asesoria: redondear(delPrincipal.reduce((s, p) => s + p.asesoria, 0)),
+    subtotal: principal?.subtotal ?? 0,
+    iva: principal?.iva ?? 0,
+    total: principal?.total ?? 0,
+    bloques,
+    montos,
     avisos,
   };
 }

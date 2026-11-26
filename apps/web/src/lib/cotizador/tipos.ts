@@ -11,6 +11,19 @@ export type Moneda = "MXN" | "USD";
 export type RepartoGastos = "IGUAL" | "PROPORCIONAL" | "MANUAL";
 
 /**
+ * Cómo cierra la cotización.
+ *
+ * - `GENERAL` («Un solo total»): todas las partidas en la moneda de la
+ *   cotización, un porcentaje de asesoría y un solo subtotal, IVA y total.
+ * - `POR_PARTIDA` («Totales por partida»): cada partida lleva su moneda y su
+ *   porcentaje de asesoría, y los totales se agrupan **por moneda** —o **por
+ *   partida** si son alternativas—. Es lo que piden la 078 (dólares y pesos),
+ *   la 249 (una asesoría distinta en cada partida) y la 280 (dos opciones de
+ *   las que el cliente toma una).
+ */
+export type ModoCotizacion = "GENERAL" | "POR_PARTIDA";
+
+/**
  * De dónde salió el tipo de cambio de ESTA versión.
  *
  * `PREFERENTE` exige motivo: usar un tipo distinto del oficial es una decisión
@@ -75,8 +88,23 @@ export interface Partida {
   unidad?: string;
   conceptos: Concepto[];
   /**
+   * Solo en `POR_PARTIDA`: la moneda de ESTA partida. Sin ella, la de la
+   * cotización. En `GENERAL` se ignora —se conserva por si se regresa de
+   * modo— y todas cierran en la de la cotización.
+   */
+  moneda?: Moneda;
+  /**
+   * Solo en `POR_PARTIDA`: el porcentaje de asesoría de ESTA partida.
+   *
+   * Sin él (`undefined` o `null`) **hereda** el de la cotización. Nunca cae a
+   * 0 por omisión: el ERP viejo lo hacía al cambiar de modo y el precio bajaba
+   * sin que nadie lo decidiera. Un 0 escrito sí es 0 —las celdas de la 078 no
+   * llevan asesoría—.
+   */
+  asesoriaPct?: number | null;
+  /**
    * Ajuste explícito sobre el total de la partida, en la moneda de la
-   * cotización. Puede ser negativo.
+   * partida (la de la cotización en `GENERAL`). Puede ser negativo.
    *
    * Existe porque en los Excel reales estos ajustes viven escondidos dentro de
    * las fórmulas (`+10`, `+55`, `-0.06`). Sacarlos a un campo propio no cambia
@@ -122,13 +150,30 @@ export interface Gasto {
 }
 
 export interface EntradaCotizacion {
-  /** La moneda en la que cierra la cotización. Un solo total. */
+  /** `GENERAL` por omisión. */
+  modo?: ModoCotizacion;
+  /**
+   * Solo en `POR_PARTIDA`: las partidas son **alternativas**, el cliente toma
+   * una. Cada partida cierra en su propio bloque y el monto de cada moneda es
+   * el de la partida mayor, no la suma: la 280 ofrece la misma transferencia
+   * con y sin sensores, y sumarlas cuenta dinero que nunca va a entrar.
+   * En `GENERAL` se ignora.
+   */
+  alternativas?: boolean;
+  /**
+   * La moneda en la que cierra la cotización. En `POR_PARTIDA` es la de las
+   * partidas que no traen la suya, y la de los totales sueltos del resultado.
+   */
   moneda: Moneda;
   /** Los gastos llevan la suya: unos viáticos son en pesos aunque se cotice en dólares. */
   monedaGastos?: Moneda;
   tipoCambio?: TipoCambio;
   reparto?: RepartoGastos;
-  /** Un solo porcentaje global. Por omisión 0. */
+  /**
+   * El porcentaje de asesoría. Por omisión 0. En `GENERAL` es uno solo,
+   * repartido en proporción al costo; en `POR_PARTIDA`, el que hereda la
+   * partida que no trae el suyo.
+   */
   asesoriaPct?: number;
   /**
    * El IVA de ESTA versión, en por ciento. Por omisión, el vigente.
@@ -186,6 +231,16 @@ export interface PartidaCalculada {
   titulo?: string;
   cantidad: number;
   unidad?: string;
+  /**
+   * La moneda de TODOS los importes de esta partida. En `GENERAL`, la de la
+   * cotización.
+   *
+   * Opcional, como los demás campos nuevos: un `resultado` congelado antes de
+   * que existiera no la trae, y ahí es la del resultado.
+   */
+  moneda?: Moneda;
+  /** El porcentaje de asesoría que se le aplicó: el suyo o el heredado. Opcional por lo mismo. */
+  asesoriaPct?: number;
   conceptos: ConceptoCalculado[];
   /** Suma de los conceptos, **con** la utilidad de cada uno. */
   costoConceptos: number;
@@ -225,7 +280,49 @@ export interface PartidaCalculada {
   importe: number;
 }
 
+/**
+ * Un bloque de totales: lo que en el documento cierra con su propio subtotal,
+ * IVA, total y letra.
+ *
+ * En `GENERAL` hay uno. En `POR_PARTIDA`, uno por moneda —con todas las
+ * partidas de esa moneda, como la 078— o, si las partidas son alternativas,
+ * uno por partida, como la 280.
+ */
+export interface BloqueDeTotales {
+  moneda: Moneda;
+  /** Los ids de sus partidas, en el orden del documento. */
+  partidas: string[];
+  /** La suma de los importes de sus partidas. */
+  subtotal: number;
+  /** Sobre el subtotal del bloque: es el IVA que se imprime debajo de él. */
+  iva: number;
+  total: number;
+}
+
+/**
+ * Lo que cuenta de una cotización en cada moneda, con IVA. `null` si no tiene
+ * partidas en esa moneda: vacío no es cero.
+ *
+ * Son dos importes independientes y nunca se suman entre sí —sumarlos exigiría
+ * inventar un tipo de cambio—. Es lo que se copia a `monto_mxn` y `monto_usd`.
+ */
+export type MontosPorMoneda = Record<Moneda, number | null>;
+
 export interface ResultadoCotizacion {
+  /** `GENERAL` si falta: un `resultado` congelado antes del modo por partida no lo trae. */
+  modo?: ModoCotizacion;
+  /** `true` solo en `POR_PARTIDA` con la marca de alternativas. Opcional por lo mismo que `modo`. */
+  alternativas?: boolean;
+  /**
+   * La moneda de los totales sueltos de abajo.
+   *
+   * En `POR_PARTIDA` no hay un total único, y esos campos describen **el
+   * bloque que cuenta en la moneda de la cotización**: el de su moneda, o la
+   * partida mayor de esa moneda si son alternativas (si no hay partidas en
+   * esa moneda, la primera que haya). Así, lo que todavía lee el total suelto
+   * nunca suma dólares con pesos ni alternativas entre sí. Lo completo está en
+   * `bloques` y `montos`.
+   */
   moneda: Moneda;
   /** El porcentaje de IVA con el que se calculó. */
   ivaPct: number;
@@ -234,6 +331,11 @@ export interface ResultadoCotizacion {
   /**
    * Conceptos **con su utilidad** + gastos, sin asesoría. El `costoDirecto`
    * del ERP viejo. Ver `PartidaCalculada.costoTotal`.
+   *
+   * Este y los demás importes sueltos (`costoNeto`, `utilidadConceptos`,
+   * `asesoria`) suman las partidas del mismo bloque que `subtotal`: en
+   * `GENERAL`, todas; en `POR_PARTIDA`, las del bloque que cuenta (ver
+   * `moneda`). Nunca mezclan monedas.
    */
   costoTotal: number;
   /**
@@ -257,5 +359,13 @@ export interface ResultadoCotizacion {
   subtotal: number;
   iva: number;
   total: number;
+  /**
+   * Los bloques de totales, en el orden del documento. Opcional porque un
+   * `resultado` congelado antes de este campo no lo trae; ahí hay un solo
+   * bloque, el de los totales sueltos.
+   */
+  bloques?: BloqueDeTotales[];
+  /** El monto de cada moneda (ver `MontosPorMoneda`). Opcional por lo mismo que `bloques`. */
+  montos?: MontosPorMoneda;
   avisos: string[];
 }
