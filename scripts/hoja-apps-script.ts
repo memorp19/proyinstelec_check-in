@@ -1,0 +1,101 @@
+/**
+ * Lee una pestaña del Apps Script para los importadores: de Google Sheets o de
+ * un .xlsx exportado. Las dos fuentes entregan lo mismo —una matriz con el
+ * encabezado en la primera fila y las fechas como seriales—, así que de ahí en
+ * adelante hay un solo camino.
+ *
+ * **De Google solo se lee.** El cliente rechaza cualquier petición que no sea
+ * GET antes de que salga: con el OAuth de desarrollo el token puede escribir en
+ * todo el Drive de quien programa, y un importador no tiene por qué.
+ */
+import { readFileSync } from "node:fs";
+import { google } from "googleapis";
+import { LibroExcel } from "../apps/web/src/lib/excel";
+import { ALCANCES, autenticar, modoDeGoogle } from "../apps/web/src/lib/google-auth";
+import { ZONA_APPS_SCRIPT, type ValorHoja } from "../apps/web/src/lib/importacion-apps-script";
+
+const SOLO_LECTURA_SHEETS = "https://www.googleapis.com/auth/spreadsheets.readonly";
+
+export interface PestanaLeida {
+  matriz: ValorHoja[][];
+  /** La zona en la que la hoja guarda sus horas. */
+  zona: string;
+  de: string;
+}
+
+/** `A` → 0, `AB` → 27. */
+function indiceDeColumna(letras: string): number {
+  let n = 0;
+  for (const ch of letras.toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n - 1;
+}
+
+/**
+ * Un .xlsx no guarda la zona del archivo del que salió. Se usa la de México,
+ * que es la del catálogo y la del Histórico; para otro archivo, `--zona`.
+ */
+function deArchivo(ruta: string, hoja: string, zona: string | null): PestanaLeida {
+  const libro = LibroExcel.desdeBuffer(readFileSync(ruta));
+  const matriz: ValorHoja[][] = [];
+  for (const { numero, celdas } of libro.filas(hoja)) {
+    const fila: ValorHoja[] = [];
+    for (const [columna, c] of Object.entries(celdas)) {
+      fila[indiceDeColumna(columna)] =
+        c.tipo === "n" ? Number(c.valor) : c.tipo === "b" ? c.valor === "1" : c.valor;
+    }
+    matriz[numero - 1] = fila;
+  }
+  return { matriz: Array.from(matriz, (f) => f ?? []), zona: zona ?? ZONA_APPS_SCRIPT, de: ruta };
+}
+
+function soloLectura(cliente: unknown): void {
+  const c = cliente as { request: (opts: { method?: string; url?: string }, ...resto: unknown[]) => unknown };
+  const original = c.request.bind(c);
+  c.request = (opts, ...resto) => {
+    const metodo = String(opts?.method ?? "GET").toUpperCase();
+    if (metodo !== "GET") throw new Error(`Bloqueado: el importador solo lee (${metodo} ${opts?.url ?? ""})`);
+    return original(opts, ...resto);
+  };
+}
+
+/**
+ * La zona sale del propio archivo: es la que usó Sheets para guardar cada
+ * hora. El catálogo y el Histórico están en la de México, pero los Controles
+ * están en la de Los Ángeles, y suponerla daría horas corridas.
+ */
+async function deGoogle(libro: string, hoja: string, zona: string | null): Promise<PestanaLeida> {
+  // Con el OAuth de desarrollo, el token solo trae los alcances del ERP y
+  // pedir otro lo rechaza; con la cuenta de servicio se pide solo lectura.
+  const auth = await autenticar(
+    modoDeGoogle() === "oauth-de-usuario" ? [ALCANCES.DRIVE] : [SOLO_LECTURA_SHEETS],
+  );
+  soloLectura(auth);
+  const sheets = google.sheets({ version: "v4", auth });
+
+  const meta = await sheets.spreadsheets.get({
+    spreadsheetId: libro,
+    fields: "properties(title,timeZone)",
+  });
+  const res = await sheets.spreadsheets.values.get({
+    spreadsheetId: libro,
+    range: `'${hoja.replace(/'/g, "''")}'`,
+    valueRenderOption: "UNFORMATTED_VALUE",
+    dateTimeRenderOption: "SERIAL_NUMBER",
+  });
+  return {
+    matriz: (res.data.values ?? []) as ValorHoja[][],
+    zona: zona ?? meta.data.properties?.timeZone ?? ZONA_APPS_SCRIPT,
+    de: `Google Sheets «${meta.data.properties?.title ?? libro}»`,
+  };
+}
+
+export async function leerPestana(params: {
+  hoja: string;
+  libro: string | null;
+  archivo: string | null;
+  zona: string | null;
+}): Promise<PestanaLeida> {
+  if (params.archivo) return deArchivo(params.archivo, params.hoja, params.zona);
+  if (params.libro) return deGoogle(params.libro, params.hoja, params.zona);
+  throw new Error("Falta de dónde leer: --libro=<id de la hoja de Google> o --archivo=<.xlsx exportado>");
+}
