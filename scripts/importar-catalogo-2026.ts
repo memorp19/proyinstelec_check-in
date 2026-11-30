@@ -18,6 +18,9 @@
  *
  * Opciones:
  *   --archivo=<ruta>   el .xlsx a leer (default: importacion/catalogo-2026.xlsx)
+ *   --drive=<id>       en vez de un archivo local, el formato tal como está en
+ *                      Drive. Se baja en memoria y solo se lee; con
+ *                      GOOGLE_OAUTH_CLIENTE usa el OAuth de desarrollo
  *   --usuario=<quien>  queda en `updated_by` y en el historial (default: importador)
  *   --motivo=<texto>   el motivo del cambio, obligatorio en el historial
  *   --dar-de-baja      pone activo = false en los códigos que ya no vienen en
@@ -44,11 +47,13 @@ import {
 import { tipoDeCodigo } from "../apps/web/src/lib/cotizador/catalogo";
 import { cabeEnEscala, decimalesDe, ESCALA_MONTO } from "../apps/web/src/lib/cotizador/persistencia";
 import { ejecutarLote, leerBanderas, opcion, verificarDestino } from "./guardas";
+import { libroDeDrive } from "./hoja-apps-script";
 
 config({ path: "apps/web/.env.local" });
 
 const HOJA = "COSTOS";
 const ARCHIVO = opcion("archivo") ?? "importacion/catalogo-2026.xlsx";
+const DRIVE = opcion("drive");
 const USUARIO = opcion("usuario") ?? "importador";
 const MOTIVO = opcion("motivo") ?? "Carga del catálogo 2026 (PFAD-024-2026)";
 /** Todo el formato está en pesos; no hay una columna de moneda. */
@@ -104,18 +109,21 @@ interface Lectura {
   excesos: Array<{ codigo: string; campo: string; valor: string; decimales: number }>;
 }
 
-function leer(): Lectura {
-  let libro: LibroExcel;
+/** El formato, de Drive (`--drive`) o de disco (`--archivo`). */
+async function abrirFormato(): Promise<{ libro: LibroExcel; de: string }> {
   try {
-    libro = LibroExcel.desdeBuffer(readFileSync(ARCHIVO));
+    if (DRIVE) return await libroDeDrive(DRIVE);
+    return { libro: LibroExcel.desdeBuffer(readFileSync(ARCHIVO)), de: ARCHIVO };
   } catch (err) {
-    console.error(`❌  No se pudo leer ${ARCHIVO}: ${err instanceof Error ? err.message : String(err)}`);
+    console.error(`❌  No se pudo leer ${DRIVE ?? ARCHIVO}: ${err instanceof Error ? err.message : String(err)}`);
     process.exit(1);
   }
+}
 
+function leer(libro: LibroExcel, de: string): Lectura {
   const filas = libro.filas(HOJA);
   if (filas.length === 0) {
-    console.error(`❌  La hoja "${HOJA}" de ${ARCHIVO} no tiene datos.`);
+    console.error(`❌  La hoja "${HOJA}" de ${de} no tiene datos.`);
     process.exit(1);
   }
 
@@ -308,9 +316,10 @@ async function main() {
   console.log("\n📘  Catálogo de servicios 2026\n");
   verificarDestino(HOST, banderas, "Este script reescribe el catálogo completo");
 
-  const lectura = leer();
+  const { libro, de } = await abrirFormato();
+  const lectura = leer(libro, de);
   const { servicios } = lectura;
-  console.log(`📄  ${ARCHIVO} · hoja ${HOJA}`);
+  console.log(`📄  ${de} · hoja ${HOJA}`);
   console.log(
     `    ${servicios.length} servicios · ${lectura.huecos} huecos del formato descartados` +
       `${lectura.separadores ? ` · ${lectura.separadores} separadores` : ""}\n`,

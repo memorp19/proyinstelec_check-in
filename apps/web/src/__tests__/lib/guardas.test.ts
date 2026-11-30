@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
+  baseConectada,
   ejecutarLote,
   esAbortoDeEnsayo,
   leerBanderas,
@@ -139,6 +140,70 @@ describe("verificarDestino", () => {
     process.env.PRODUCTION_DATABASE_HOST = PRODUCCION;
     verificarDestino(HOST, banderas({ aplicar: true, escribe: true, destino: HOST }), "escribe cosas");
     expect(salidas).toEqual([]);
+  });
+
+  // Una rama de Neon con dos bases: recarga-2026 (`neondb`) y la del ensayo.
+  // Las dos tienen el mismo host, así que el host solo no las distingue.
+  describe("con dos bases en el mismo host", () => {
+    const urlOriginal = process.env.DATABASE_URL;
+    const conectarA = (base: string) => {
+      process.env.DATABASE_URL = `postgresql://usuario:secreto@${HOST}/${base}?sslmode=require`;
+    };
+    const escribirA = (destino: string) =>
+      verificarDestino(HOST, banderas({ aplicar: true, escribe: true, destino }), "borra un año");
+
+    beforeEach(() => {
+      process.env.PRODUCTION_DATABASE_HOST = PRODUCCION;
+    });
+    afterEach(() => {
+      process.env.DATABASE_URL = urlOriginal;
+    });
+
+    it("en otra base, el host solo no basta: hay que nombrarla", () => {
+      conectarA("erp_ensayo");
+      escribirA(HOST);
+      expect(salidas[0]).toBe(1);
+      expect(errores.join(" ")).toContain(`--destino=${HOST}/erp_ensayo`);
+    });
+
+    it("nombrándola, pasa", () => {
+      conectarA("erp_ensayo");
+      escribirA(`${HOST}/erp_ensayo`);
+      expect(salidas).toEqual([]);
+    });
+
+    it("creer que estás en el ensayo y estar en neondb se detiene", () => {
+      conectarA("neondb");
+      escribirA(`${HOST}/erp_ensayo`);
+      expect(salidas[0]).toBe(1);
+      expect(errores.join(" ")).toContain("la conexión es a «neondb»");
+    });
+
+    it("en neondb, el host solo sigue valiendo, como siempre", () => {
+      conectarA("neondb");
+      escribirA(HOST);
+      expect(salidas).toEqual([]);
+    });
+
+    it("el aviso del principio dice en qué base se está", () => {
+      const lineas: string[] = [];
+      vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => {
+        lineas.push(a.join(" "));
+      });
+      conectarA("erp_ensayo");
+      verificarDestino(HOST, banderas(), "reporte");
+      expect(lineas.join(" ")).toContain("base «erp_ensayo»");
+    });
+  });
+});
+
+describe("baseConectada", () => {
+  it("la base de la URL, solo si es de ese host", () => {
+    const url = `postgresql://u:p@${HOST}/erp_ensayo?sslmode=require`;
+    expect(baseConectada(HOST, url)).toBe("erp_ensayo");
+    expect(baseConectada("ep-otra-111.neon.tech", url)).toBeNull();
+    expect(baseConectada(HOST, undefined)).toBeNull();
+    expect(baseConectada(HOST, "no es una url")).toBeNull();
   });
 });
 

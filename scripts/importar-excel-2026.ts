@@ -52,6 +52,7 @@ import {
   type Hallazgo,
 } from "../apps/web/src/lib/importacion-2026";
 import { ESTATUS_COTIZACION } from "../apps/web/src/lib/cotizaciones";
+import { verificarDestino as verificarDestinoComun } from "./guardas";
 
 config({ path: "apps/web/.env.local" });
 
@@ -100,37 +101,21 @@ const sql = neon(process.env.DATABASE_URL);
 // ── Guardas de destino ────────────────────────────────────────────────────────
 
 /**
- * Escribir exige nombrar el host al que se escribe.
+ * Las guardas comunes (`scripts/guardas.ts`): el host de producción, y para
+ * escribir, `--destino` con el host —y la base, si no es `neondb`—. Este
+ * script borra y recarga un año entero, así que equivocarse de base es lo peor
+ * que le puede pasar.
  *
- * `DATABASE_URL` apunta a lo que tenga el `.env.local` de quien ejecuta, y este
- * script borra y recarga un año entero. Teclear el host es la confirmación de
- * que quien corre esto sabe en qué base está parado.
+ * Además, aquí, el número de clientes nuevos que se esperan.
  */
 function verificarDestino(): void {
-  console.log(`🔌  Base: ${HOST}\n`);
-
-  const produccion = process.env.PRODUCTION_DATABASE_HOST?.trim();
-  if (produccion && HOST === produccion) {
-    console.error(
-      `❌  ${HOST} es el host de producción (PRODUCTION_DATABASE_HOST).\n` +
-        "    Este script borra y recarga un año completo; no se ejecuta aquí.\n" +
-        "    Para cargar producción, hazlo sobre una rama de Neon y promuévela.",
-    );
-    process.exit(1);
-  }
+  verificarDestinoComun(
+    HOST,
+    { aplicar: APLICAR, ensayo: ENSAYO, destino: DESTINO || null, escribe: APLICAR || ENSAYO },
+    "Este script borra y recarga un año completo",
+  );
 
   if (!APLICAR && !ENSAYO) return;
-
-  if (!DESTINO) {
-    console.error(
-      `❌  Para escribir hay que nombrar el destino:\n       --destino=${HOST}`,
-    );
-    process.exit(1);
-  }
-  if (DESTINO !== HOST) {
-    console.error(`❌  --destino=${DESTINO} no es la base conectada (${HOST}). No se escribe nada.`);
-    process.exit(1);
-  }
 
   if (CLIENTES_NUEVOS === null) {
     console.error(

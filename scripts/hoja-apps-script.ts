@@ -1,8 +1,12 @@
 /**
- * Lee una pestaña del Apps Script para los importadores: de Google Sheets o de
- * un .xlsx exportado. Las dos fuentes entregan lo mismo —una matriz con el
- * encabezado en la primera fila y las fechas como seriales—, así que de ahí en
- * adelante hay un solo camino.
+ * Cómo leen los importadores las hojas del Apps Script, sin exportar a mano.
+ *
+ * - `leerPestana`: una pestaña con encabezado en la fila 1 (Log Envios,
+ *   OT_Responsables), de Google Sheets o de un .xlsx. Las dos fuentes entregan
+ *   lo mismo —una matriz con las fechas como seriales—, así que de ahí en
+ *   adelante hay un solo camino.
+ * - `libroDeDrive`: un libro completo de Drive como .xlsx en memoria, para los
+ *   importadores que ya leen .xlsx (el catálogo, los Controles).
  *
  * **De Google solo se lee.** El cliente rechaza cualquier petición que no sea
  * GET antes de que salga: con el OAuth de desarrollo el token puede escribir en
@@ -58,18 +62,64 @@ function soloLectura(cliente: unknown): void {
   };
 }
 
+const SOLO_LECTURA_DRIVE = "https://www.googleapis.com/auth/drive.readonly";
+
+/**
+ * Un cliente de Google que solo puede leer, en el modo que toque.
+ *
+ * Con el OAuth de desarrollo (`GOOGLE_OAUTH_CLIENTE`), el token trae los
+ * alcances del ERP y pedir otro lo rechaza, así que se pide `drive` y el
+ * bloqueo de arriba hace el resto. Con la cuenta de servicio se pide de una
+ * vez el alcance de solo lectura.
+ */
+export async function googleSoloLectura(alcanceDeCuentaDeServicio: string) {
+  const auth = await autenticar(
+    modoDeGoogle() === "oauth-de-usuario" ? [ALCANCES.DRIVE] : [alcanceDeCuentaDeServicio],
+  );
+  soloLectura(auth);
+  return auth;
+}
+
+const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const HOJA_DE_GOOGLE = "application/vnd.google-apps.spreadsheet";
+
+/**
+ * Un libro de Drive como .xlsx, en memoria y sin escribir nada a disco.
+ *
+ * - Si es un .xlsx subido (el formato PFAD-024), se baja tal cual.
+ * - Si es una Hoja de Google (los Controles), se **exporta** a .xlsx: es el
+ *   mismo convertidor que «Archivo → Descargar → Microsoft Excel», así que el
+ *   lector de .xlsx de siempre lo lee igual, con sus formatos de fecha.
+ *
+ * Las dos son peticiones GET. Así el día del corte no hace falta exportar a
+ * mano ni copiar archivos con datos de clientes a la carpeta `importacion/`.
+ */
+export async function libroDeDrive(fileId: string): Promise<{ libro: LibroExcel; de: string }> {
+  const auth = await googleSoloLectura(SOLO_LECTURA_DRIVE);
+  const drive = google.drive({ version: "v3", auth });
+  const meta = await drive.files.get({ fileId, fields: "name,mimeType", supportsAllDrives: true });
+  const nombre = meta.data.name ?? fileId;
+
+  let datos: ArrayBuffer;
+  if (meta.data.mimeType === HOJA_DE_GOOGLE) {
+    const r = await drive.files.export({ fileId, mimeType: XLSX }, { responseType: "arraybuffer" });
+    datos = r.data as ArrayBuffer;
+  } else if (meta.data.mimeType === XLSX) {
+    const r = await drive.files.get({ fileId, alt: "media", supportsAllDrives: true }, { responseType: "arraybuffer" });
+    datos = r.data as ArrayBuffer;
+  } else {
+    throw new Error(`«${nombre}» no es una Hoja de Google ni un .xlsx (${meta.data.mimeType})`);
+  }
+  return { libro: LibroExcel.desdeBuffer(Buffer.from(datos)), de: `Drive «${nombre}»` };
+}
+
 /**
  * La zona sale del propio archivo: es la que usó Sheets para guardar cada
  * hora. El catálogo y el Histórico están en la de México, pero los Controles
  * están en la de Los Ángeles, y suponerla daría horas corridas.
  */
 async function deGoogle(libro: string, hoja: string, zona: string | null): Promise<PestanaLeida> {
-  // Con el OAuth de desarrollo, el token solo trae los alcances del ERP y
-  // pedir otro lo rechaza; con la cuenta de servicio se pide solo lectura.
-  const auth = await autenticar(
-    modoDeGoogle() === "oauth-de-usuario" ? [ALCANCES.DRIVE] : [SOLO_LECTURA_SHEETS],
-  );
-  soloLectura(auth);
+  const auth = await googleSoloLectura(SOLO_LECTURA_SHEETS);
   const sheets = google.sheets({ version: "v4", auth });
 
   const meta = await sheets.spreadsheets.get({
