@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/src/auth";
+import { anioEnMexico } from "@/src/lib/anio-mexico";
 import { exigirPermiso } from "@/src/lib/permisos";
 import { listOTDeAnio, responsablesActivosPorFolio } from "@/src/lib/ot";
 
@@ -13,7 +14,8 @@ export async function GET(req: NextRequest) {
   if (rechazo) return NextResponse.json({ error: rechazo.error }, { status: rechazo.status });
 
   const anioParam = req.nextUrl.searchParams.get("anio");
-  const anio = parseInt(anioParam ?? String(new Date().getFullYear()), 10);
+  // Sin año, el de México, no el del servidor (UTC): ver `anio-mexico.ts`.
+  const anio = parseInt(anioParam ?? String(anioEnMexico()), 10);
   if (isNaN(anio)) {
     return NextResponse.json({ error: "Año inválido" }, { status: 400 });
   }
