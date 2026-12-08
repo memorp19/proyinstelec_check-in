@@ -146,7 +146,10 @@ export interface PlanResponsables {
   sinUsuario: Array<ResponsableLegado & { motivo: string }>;
   /** La OT ya tiene tres activos. */
   sinLugar: ResponsableLegado[];
-  /** La hoja trae dos veces a la misma persona activa en la misma OT. */
+  /**
+   * Renglones de la hoja que no entran por repetir otro: la misma persona
+   * activa dos veces en la misma OT, o el mismo renglón de historial copiado.
+   */
   repetidos: Array<{ fila: number; primeraFila: number; folio: string; correo: string }>;
   /** OT con responsables capturados en el ERP a los que la hoja agrega otros. */
   conLasDosFuentes: string[];
@@ -174,6 +177,12 @@ export function planearResponsables(params: {
   const sinOT = new Map<string, number[]>();
   /** Activos de la hoja ya vistos, para detectar repetidos: folio|correo → fila. */
   const vistos = new Map<string, number>();
+  /**
+   * Historial ya visto: folio|correo|fecha → fila. El mismo renglón inactivo
+   * dos veces entraría como dos filas de historial; en una segunda corrida ya
+   * no, así que la primera carga sería la única con el duplicado.
+   */
+  const historialVisto = new Map<string, number>();
   /** Slots ocupados por OT: los del ERP más los que va tomando esta carga. */
   const ocupados = new Map<string, Set<number>>();
 
@@ -194,6 +203,13 @@ export function planearResponsables(params: {
       continue;
     }
     if (!r.activo) {
+      const kh = `${r.folio}|${r.correo}|${Math.round(r.fecha.getTime() / 1000)}`;
+      const primeraH = historialVisto.get(kh);
+      if (primeraH !== undefined) {
+        plan.repetidos.push({ fila: r.fila, primeraFila: primeraH, folio: r.folio, correo: r.correo });
+        continue;
+      }
+      historialVisto.set(kh, r.fila);
       plan.historial.push(r);
       continue;
     }
@@ -273,7 +289,7 @@ export function sentenciasResponsables<T>(
            VALUES (${nuevoId()}, ${r.folio}, ${r.correo}, ${r.rol}, ${r.area}, ${r.asignadoPor},
                    ${r.fecha.toISOString()}, ${r.activo}, ${r.slot})`,
       sql`INSERT INTO bitacora (id, accion, usuario, referencia, detalle)
-           VALUES (${nuevoId()}, 'RESPONSABLE_OT_IMPORTADO', ${usuario}, ${r.folio}, ${detalle})`,
+           VALUES (${nuevoId()}, 'RESPONSABLE_OT_IMPORTADO', ${usuario}, ${`OT#${r.folio}`}, ${detalle})`,
     ];
   });
 }

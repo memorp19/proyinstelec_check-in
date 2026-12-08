@@ -5,12 +5,15 @@
  * El importador de 2026 no escribe `fecha_envio`, porque no está en ningún
  * Control. Las reglas están en `apps/web/src/lib/importacion-envios.ts`.
  *
+ * Va DESPUÉS de cualquier `importar:2026 --limpiar`: esa recarga vuelve a crear
+ * las cotizaciones del año con `fecha_envio` vacía.
+ *
  * NO ESCRIBE NADA POR DEFECTO. Sin `--aplicar` solo reporta.
  *
  * Uso, desde la raíz del repositorio:
  *   pnpm envios:importar                                    # solo reporta
- *   pnpm envios:importar --ensayo  --destino=ep-xxx.neon.tech
- *   pnpm envios:importar --aplicar --destino=ep-xxx.neon.tech
+ *   pnpm envios:importar --ensayo  --destino=ep-xxx.neon.tech[/base]
+ *   pnpm envios:importar --aplicar --destino=ep-xxx.neon.tech[/base]
  *
  * Opciones:
  *   --libro=<id>       la hoja de Google del Histórico. Sin esto se usa
@@ -41,7 +44,7 @@ import {
   type PlanEnvios,
   type VersionEnErp,
 } from "../apps/web/src/lib/importacion-envios";
-import { ejecutarLote, leerBanderas, opcion, verificarDestino } from "./guardas";
+import { destinoSugerido, ejecutarLote, leerBanderas, opcion, verificarDestino } from "./guardas";
 import { leerPestana } from "./hoja-apps-script";
 
 config({ path: "apps/web/.env.local" });
@@ -76,6 +79,7 @@ function reportar(plan: PlanEnvios): void {
   console.log(
     `\n🗃️  Contra ${HOST}: ${plan.llenar.length} por llenar · ${plan.iguales.length} ya iguales · ` +
       `${plan.distintas.length} con otra fecha · ${plan.sinEnviar.length} sin enviar en el ERP · ` +
+      `${plan.dudosos.length} dudosos · ` +
       `${plan.sinVersion.length + plan.sinCotizacion.length} sin cotización en la base`,
   );
   lista(
@@ -93,6 +97,11 @@ function reportar(plan: PlanEnvios): void {
     "🛑  Para el ERP no se ha enviado (PROCESO o REVISION): no se marca",
     plan.sinEnviar.map((g) => `${version(g)}   estatus ${g.estatus}   (${filas(g)})`),
     "La hoja dice que salió. Revisa el estatus de la cotización antes de volver a correr esto.",
+  );
+  lista(
+    "🔀  Puede ser otra cotización con el mismo número (no se escribe):",
+    plan.dudosos.map((g) => `${version(g)}   ${g.motivo}   (${filas(g)})`),
+    "La numeración vuelve a empezar cada año. Si sí es la misma, captura la fecha a mano en el ERP.",
   );
   lista(
     "❓  El número existe con ese año, pero no esa versión:",
@@ -132,9 +141,17 @@ async function main() {
   const anios = [...new Set(envios.map((e) => e.anio))];
   const erp = (
     (await sql`
-      SELECT numero, anio, version, estatus, fecha_envio
+      SELECT numero, anio, version, estatus, fecha_envio, fecha_solicitud, cliente
         FROM cotizaciones WHERE anio = ANY(${anios})
-    `) as Array<{ numero: number; anio: number; version: number; estatus: string; fecha_envio: string | null }>
+    `) as Array<{
+      numero: number;
+      anio: number;
+      version: number;
+      estatus: string;
+      fecha_envio: string | null;
+      fecha_solicitud: string | null;
+      cliente: string;
+    }>
   ).map(
     (r): VersionEnErp => ({
       numero: r.numero,
@@ -142,6 +159,8 @@ async function main() {
       version: r.version,
       estatus: r.estatus,
       fechaEnvio: r.fecha_envio ? new Date(r.fecha_envio) : null,
+      fechaSolicitud: r.fecha_solicitud ? new Date(r.fecha_solicitud) : null,
+      cliente: r.cliente,
     }),
   );
 
@@ -167,7 +186,7 @@ async function main() {
     return;
   }
   if (!banderas.escribe) {
-    console.log(`\n👀  Solo reporte. Para escribir: --aplicar --destino=${HOST}\n`);
+    console.log(`\n👀  Solo reporte. Para escribir: --aplicar --destino=${destinoSugerido(HOST)}\n`);
     return;
   }
 

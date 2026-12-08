@@ -48,7 +48,7 @@ import {
   type FilaClienteExcel,
   type Plan,
 } from "../apps/web/src/lib/importacion-clientes";
-import { ejecutarLote, leerBanderas, opcion, verificarDestino } from "./guardas";
+import { destinoSugerido, ejecutarLote, leerBanderas, opcion, verificarDestino } from "./guardas";
 import { googleSoloLectura } from "./hoja-apps-script";
 
 config({ path: "apps/web/.env.local" });
@@ -348,7 +348,7 @@ async function main() {
   }
 
   if (!banderas.escribe) {
-    console.log(`\n👀  Solo reporte. Para escribir: --aplicar --destino=${HOST}\n`);
+    console.log(`\n👀  Solo reporte. Para escribir: --aplicar --destino=${destinoSugerido(HOST)}\n`);
     return;
   }
 

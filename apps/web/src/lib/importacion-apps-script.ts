@@ -146,12 +146,33 @@ export function instanteLocal(serial: ValorHoja, zona: string = ZONA_APPS_SCRIPT
 }
 
 /**
+ * La hora de una celda, como fracción del día.
+ *
+ * - Un número: su fracción. Puede traer solo la hora o una fecha completa,
+ *   según cómo se capturó; la parte entera no se usa.
+ * - Un texto `14:05` o `14:05:30`: la celda tenía formato de texto.
+ * - Vacía: `undefined`, que no es lo mismo que medianoche.
+ * - Cualquier otra cosa: `null`. No se adivina.
+ */
+export function fraccionDeHora(v: ValorHoja): number | null | undefined {
+  if (vacio(v)) return undefined;
+  if (typeof v === "number") return Number.isFinite(v) ? v - Math.floor(v) : null;
+  const m = String(v).trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if (!m) return null;
+  const [h, mi, s] = [Number(m[1]), Number(m[2]), Number(m[3] ?? 0)];
+  if (h > 23 || mi > 59 || s > 59) return null;
+  return (h * 3600 + mi * 60 + s) / 86_400;
+}
+
+/**
  * Una fecha y una hora que la hoja guarda en dos columnas (Log Envios,
  * Aprobaciones).
  *
- * La de la hora puede traer solo la fracción o una fecha completa —depende de
- * cómo se capturó—, así que de ella solo se toma la fracción. Sin hora queda
- * la medianoche de ese día en `zona`, que sigue siendo ese día en México.
+ * Con hora, el día de una y la hora de la otra. Sin hora, la fecha tal cual:
+ * si la celda de fecha traía hora, se conserva; si no, queda la medianoche de
+ * ese día en `zona`, que sigue siendo ese día en México. Una hora que no se
+ * puede leer da `null`: la medianoche inventada haría arbitrario cuál de dos
+ * envíos del mismo día fue el último.
  */
 export function fechaYHora(
   fecha: ValorHoja,
@@ -159,8 +180,15 @@ export function fechaYHora(
   zona: string = ZONA_APPS_SCRIPT,
 ): Date | null {
   if (typeof fecha !== "number" || !Number.isFinite(fecha)) return null;
-  const fraccion = typeof hora === "number" && Number.isFinite(hora) ? hora - Math.floor(hora) : 0;
+  const fraccion = fraccionDeHora(hora);
+  if (fraccion === null) return null;
+  if (fraccion === undefined) return instanteLocal(fecha, zona);
   return instanteLocal(Math.floor(fecha) + fraccion, zona);
+}
+
+/** El día del calendario en `zona`, `AAAA-MM-DD`: para comparar días, no instantes. */
+export function diaEn(instante: Date, zona: string = ZONA_APPS_SCRIPT): string {
+  return new Date(relojEn(instante.getTime(), zona)).toISOString().slice(0, 10);
 }
 
 /** El año del calendario en `zona`: el 31 dic a las 23:30 en México sigue siendo ese año. */

@@ -44,7 +44,7 @@ import {
 // El caso vive con los tests porque es su dato: un script que lo copiara
 // tendría su propia versión, y dos copias del mismo caso dorado se separan.
 import { ENTRADA_068, PDF_068 } from "../apps/web/src/__tests__/lib/cotizador/casos/068";
-import { ejecutarLote, leerBanderas, opcion, verificarDestino } from "./guardas";
+import { destinoSugerido, ejecutarLote, leerBanderas, opcion, verificarDestino } from "./guardas";
 
 config({ path: "apps/web/.env.local" });
 
@@ -272,7 +272,7 @@ async function main() {
   if (!banderas.escribe) {
     console.log(
       "👀  Solo reporte: no se escribió nada.\n" +
-        `    Para la prueba completa:  --aplicar --destino=${HOST}\n`,
+        `    Para la prueba completa:  --aplicar --destino=${destinoSugerido(HOST)}\n`,
     );
     return;
   }
@@ -380,7 +380,7 @@ async function main() {
     `\n✅  Cuadra al centavo con el PDF, y el congelado devuelve las ${unitariosGuardados.length}\n` +
       "    partidas con el mismo precio unitario.\n" +
       `    La ${NUMERO}/${ANIO} queda escrita para que la revises. Para borrarla:\n` +
-      `       pnpm prueba:068 --aplicar --destino=${HOST} --limpiar\n`,
+      `       pnpm prueba:068 --aplicar --destino=${destinoSugerido(HOST)} --limpiar\n`,
   );
 }
 

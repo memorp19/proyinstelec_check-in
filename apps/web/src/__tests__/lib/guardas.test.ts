@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   baseConectada,
+  destinoSugerido,
   ejecutarLote,
   esAbortoDeEnsayo,
+  mismoEndpoint,
   leerBanderas,
   MARCA_ENSAYO,
   opcion,
@@ -116,6 +118,19 @@ describe("verificarDestino", () => {
     expect(errores.join(" ")).toContain("Este script reescribe el catálogo");
   });
 
+  // El mismo endpoint de Neon tiene dos hosts. Si la variable trae uno y la
+  // conexión el otro, comparar el texto dejaría pasar la escritura.
+  it("producción se reconoce aunque un host sea el del pooler y el otro no", () => {
+    process.env.PRODUCTION_DATABASE_HOST = "ep-produccion-999.us-east-2.aws.neon.tech";
+    verificarDestino("ep-produccion-999-pooler.us-east-2.aws.neon.tech", banderas(), "escribe cosas");
+    expect(salidas[0]).toBe(1);
+
+    salidas.length = 0;
+    process.env.PRODUCTION_DATABASE_HOST = "ep-produccion-999-pooler.us-east-2.aws.neon.tech";
+    verificarDestino("ep-produccion-999.us-east-2.aws.neon.tech", banderas(), "escribe cosas");
+    expect(salidas[0]).toBe(1);
+  });
+
   it("escribir sin --destino se detiene", () => {
     process.env.PRODUCTION_DATABASE_HOST = PRODUCCION;
     verificarDestino(HOST, banderas({ aplicar: true, escribe: true }), "escribe cosas");
@@ -185,6 +200,23 @@ describe("verificarDestino", () => {
       expect(salidas).toEqual([]);
     });
 
+    it("en neondb, nombrarla explícitamente también vale", () => {
+      conectarA("neondb");
+      escribirA(`${HOST}/neondb`);
+      expect(salidas).toEqual([]);
+    });
+
+    it("producción sigue bloqueada aunque se nombre una base", () => {
+      process.env.DATABASE_URL = `postgresql://u:p@${PRODUCCION}/erp_ensayo`;
+      verificarDestino(
+        PRODUCCION,
+        banderas({ aplicar: true, escribe: true, destino: `${PRODUCCION}/erp_ensayo` }),
+        "borra un año",
+      );
+      expect(salidas[0]).toBe(1);
+      expect(errores.join(" ")).toContain("host de producción");
+    });
+
     it("el aviso del principio dice en qué base se está", () => {
       const lineas: string[] = [];
       vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => {
@@ -204,6 +236,25 @@ describe("baseConectada", () => {
     expect(baseConectada("ep-otra-111.neon.tech", url)).toBeNull();
     expect(baseConectada(HOST, undefined)).toBeNull();
     expect(baseConectada(HOST, "no es una url")).toBeNull();
+  });
+
+  it("el host con o sin puerto es el mismo", () => {
+    expect(baseConectada(HOST, `postgresql://u:p@${HOST}:5432/erp_ensayo`)).toBe("erp_ensayo");
+  });
+});
+
+describe("destinoSugerido", () => {
+  it("el host solo en neondb; host/base en cualquier otra", () => {
+    expect(destinoSugerido(HOST, `postgresql://u:p@${HOST}/neondb`)).toBe(HOST);
+    expect(destinoSugerido(HOST, `postgresql://u:p@${HOST}/erp_ensayo`)).toBe(`${HOST}/erp_ensayo`);
+  });
+});
+
+describe("mismoEndpoint", () => {
+  it("el directo y el del pooler son la misma base; otro endpoint no", () => {
+    expect(mismoEndpoint("ep-a-1.us-east-2.aws.neon.tech", "ep-a-1-pooler.us-east-2.aws.neon.tech")).toBe(true);
+    expect(mismoEndpoint("EP-A-1.us-east-2.aws.neon.tech:5432", "ep-a-1.us-east-2.aws.neon.tech")).toBe(true);
+    expect(mismoEndpoint("ep-a-1.us-east-2.aws.neon.tech", "ep-a-2.us-east-2.aws.neon.tech")).toBe(false);
   });
 });
 

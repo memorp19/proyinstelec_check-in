@@ -14,7 +14,7 @@
  */
 import { readFileSync } from "node:fs";
 import { google } from "googleapis";
-import { LibroExcel } from "../apps/web/src/lib/excel";
+import { LibroExcel, type Fila } from "../apps/web/src/lib/excel";
 import { ALCANCES, autenticar, modoDeGoogle } from "../apps/web/src/lib/google-auth";
 import { ZONA_APPS_SCRIPT, type ValorHoja } from "../apps/web/src/lib/importacion-apps-script";
 
@@ -35,13 +35,14 @@ function indiceDeColumna(letras: string): number {
 }
 
 /**
- * Un .xlsx no guarda la zona del archivo del que salió. Se usa la de México,
- * que es la del catálogo y la del Histórico; para otro archivo, `--zona`.
+ * Las filas de un .xlsx como la matriz que entrega la API de Sheets: los
+ * números como número (así las fechas siguen siendo seriales), los booleanos
+ * como booleano, y cada valor en su columna aunque las de en medio vengan
+ * vacías.
  */
-function deArchivo(ruta: string, hoja: string, zona: string | null): PestanaLeida {
-  const libro = LibroExcel.desdeBuffer(readFileSync(ruta));
+export function matrizDeFilas(filas: Array<{ numero: number; celdas: Fila }>): ValorHoja[][] {
   const matriz: ValorHoja[][] = [];
-  for (const { numero, celdas } of libro.filas(hoja)) {
+  for (const { numero, celdas } of filas) {
     const fila: ValorHoja[] = [];
     for (const [columna, c] of Object.entries(celdas)) {
       fila[indiceDeColumna(columna)] =
@@ -49,10 +50,30 @@ function deArchivo(ruta: string, hoja: string, zona: string | null): PestanaLeid
     }
     matriz[numero - 1] = fila;
   }
-  return { matriz: Array.from(matriz, (f) => f ?? []), zona: zona ?? ZONA_APPS_SCRIPT, de: ruta };
+  return Array.from(matriz, (f) => f ?? []);
 }
 
-function soloLectura(cliente: unknown): void {
+/**
+ * Un .xlsx no guarda la zona del archivo del que salió. Se usa la de México,
+ * que es la del catálogo y la del Histórico; para otro archivo, `--zona`.
+ */
+function deArchivo(ruta: string, hoja: string, zona: string | null): PestanaLeida {
+  const libro = LibroExcel.desdeBuffer(readFileSync(ruta));
+  return { matriz: matrizDeFilas(libro.filas(hoja)), zona: zona ?? ZONA_APPS_SCRIPT, de: ruta };
+}
+
+/**
+ * Hace que el cliente de Google rechace todo lo que no sea GET.
+ *
+ * googleapis manda cada llamada de Drive y de Sheets por `request()` del
+ * cliente de autenticación, así que basta con envolverlo. El refresco del
+ * token va por otro camino y no se bloquea, que es lo correcto.
+ *
+ * Con el OAuth de desarrollo es la ÚNICA protección: el token trae el alcance
+ * `drive` completo. Por eso nada aquí activa `http2: true`, que en googleapis
+ * usa su propio transporte y se saltaría este bloqueo sin avisar.
+ */
+export function soloLectura(cliente: unknown): void {
   const c = cliente as { request: (opts: { method?: string; url?: string }, ...resto: unknown[]) => unknown };
   const original = c.request.bind(c);
   c.request = (opts, ...resto) => {

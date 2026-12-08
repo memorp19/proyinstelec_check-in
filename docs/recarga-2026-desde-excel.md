@@ -150,8 +150,15 @@ no están en ningún Excel, salen de buscar la carpeta en Drive.
 
 El importador tampoco escribe `monto_mxn`, `monto_usd` ni `fecha_envio`. Los
 montos se capturan al elaborar la cotización y no están en el Control de
-Cotizaciones; la fecha de envío real tampoco. Se capturan desde la app conforme
-se usen.
+Cotizaciones; la fecha de envío real tampoco.
+
+Dos cargas van **después** de esta, y hay que repetirlas cada vez que se recarga
+con `--limpiar`, porque la recarga borra lo que dejaron:
+
+- `pnpm envios:importar`: la fecha de envío, desde Log Envios del Histórico.
+- `pnpm responsables:importar`: los responsables de cada OT, desde
+  OT_Responsables del catálogo del Apps Script. Ojo: `--limpiar` borra también
+  los responsables que se capturaron en el ERP.
 
 ### Las guardas
 
@@ -159,6 +166,23 @@ se usen.
 el script imprime.** `DATABASE_URL` apunta a lo que tenga el `.env.local` de
 quien ejecuta, y esto borra y recarga un año entero: teclear el host es la
 confirmación de que quien corre el comando sabe dónde está parado.
+
+**Si la base no se llama `neondb`, `--destino` lleva también la base:**
+`--destino=<host>/<base>`. Una rama de Neon puede tener varias bases con el
+mismo host (recarga-2026 tiene `neondb` y el ensayo del corte otra), y el host
+solo no dice en cuál se va a borrar el año. El script imprime al arrancar
+`🔌 Base: <host> · base «<base>»`, y al terminar un reporte sugiere el
+`--destino` exacto. Si tu `DATABASE_URL` usa otro nombre de base (el ejemplo de
+`.env.example` usa `proyinstelec`), lo escribes siempre.
+
+**`PRODUCTION_DATABASE_HOST` es obligatoria para escribir.** Sin ella la guarda
+de producción no puede comprobar nada, y el script se detiene en vez de callarlo.
+Reconoce producción aunque la variable traiga el host directo y la conexión el
+del pooler (`-pooler`), o al revés.
+
+Estas guardas son las de `scripts/guardas.ts`, las mismas de los demás scripts
+que escriben (`catalogo:importar`, `clientes:importar`, `envios:importar`,
+`responsables:importar`, …).
 
 **`--clientes-nuevos=N` también es obligatorio para escribir.** Es el número que
 ya salió en el reporte. Teclearlo convierte un aviso fácil de pasar por alto en

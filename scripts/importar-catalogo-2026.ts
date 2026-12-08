@@ -46,7 +46,7 @@ import {
 } from "../apps/web/src/lib/catalogo-2026";
 import { tipoDeCodigo } from "../apps/web/src/lib/cotizador/catalogo";
 import { cabeEnEscala, decimalesDe, ESCALA_MONTO } from "../apps/web/src/lib/cotizador/persistencia";
-import { ejecutarLote, leerBanderas, opcion, verificarDestino } from "./guardas";
+import { destinoSugerido, ejecutarLote, leerBanderas, opcion, verificarDestino } from "./guardas";
 import { libroDeDrive } from "./hoja-apps-script";
 
 config({ path: "apps/web/.env.local" });
@@ -433,7 +433,7 @@ async function main() {
   }
 
   if (!banderas.escribe) {
-    console.log(`\n👀  Solo reporte. Para escribir: --aplicar --destino=${HOST}\n`);
+    console.log(`\n👀  Solo reporte. Para escribir: --aplicar --destino=${destinoSugerido(HOST)}\n`);
     return;
   }
 

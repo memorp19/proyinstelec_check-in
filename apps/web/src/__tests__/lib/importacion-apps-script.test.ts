@@ -1,7 +1,9 @@
 import { describe, it, expect } from "vitest";
 import {
   anioEn,
+  diaEn,
   enteroDe,
+  fraccionDeHora,
   fechaLegible,
   fechaYHora,
   instanteLocal,
@@ -74,6 +76,47 @@ describe("fechaYHora: fecha y hora en dos columnas", () => {
 
   it("sin fecha no hay instante", () => {
     expect(fechaYHora("", 0.5)).toBeNull();
+  });
+
+  it("una hora en texto se lee; una que no se entiende no se vuelve medianoche", () => {
+    expect(fechaYHora(serial(2026, 11, 2), "10:15")?.toISOString()).toBe("2026-11-02T16:15:00.000Z");
+    expect(fechaYHora(serial(2026, 11, 2), "10:15:30")?.toISOString()).toBe("2026-11-02T16:15:30.000Z");
+    expect(fechaYHora(serial(2026, 11, 2), "a mediodía")).toBeNull();
+  });
+
+  it("sin hora, si la celda de fecha ya traía hora, se conserva", () => {
+    expect(fechaYHora(serial(2026, 11, 2, 10, 15), "")?.toISOString()).toBe("2026-11-02T16:15:00.000Z");
+  });
+});
+
+describe("fraccionDeHora", () => {
+  it("número: su fracción, aunque traiga fecha", () => {
+    expect(fraccionDeHora(0.5)).toBe(0.5);
+    expect(fraccionDeHora(46000.25)).toBe(0.25);
+  });
+
+  it("texto HH:mm o HH:mm:ss", () => {
+    expect(fraccionDeHora("06:00")).toBe(0.25);
+    expect(fraccionDeHora("6:00:00")).toBe(0.25);
+  });
+
+  it("vacía no es medianoche: es que no hay hora", () => {
+    expect(fraccionDeHora("")).toBeUndefined();
+    expect(fraccionDeHora(null)).toBeUndefined();
+  });
+
+  it("lo demás no se adivina", () => {
+    expect(fraccionDeHora("25:00")).toBeNull();
+    expect(fraccionDeHora("10:75")).toBeNull();
+    expect(fraccionDeHora("diez")).toBeNull();
+    expect(fraccionDeHora(true)).toBeNull();
+  });
+});
+
+describe("diaEn", () => {
+  it("el día del calendario en México, no en UTC", () => {
+    expect(diaEn(new Date("2026-11-03T01:00:00Z"))).toBe("2026-11-02");
+    expect(diaEn(new Date("2026-11-03T12:00:00Z"))).toBe("2026-11-03");
   });
 });
 

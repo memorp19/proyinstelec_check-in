@@ -10,8 +10,8 @@
  *
  * Uso, desde la raíz del repositorio:
  *   pnpm responsables:importar --libro=<id>                                   # solo reporta
- *   pnpm responsables:importar --libro=<id> --ensayo  --destino=ep-xxx.neon.tech
- *   pnpm responsables:importar --libro=<id> --aplicar --destino=ep-xxx.neon.tech
+ *   pnpm responsables:importar --libro=<id> --ensayo  --destino=ep-xxx.neon.tech[/base]
+ *   pnpm responsables:importar --libro=<id> --aplicar --destino=ep-xxx.neon.tech[/base]
  *
  * Opciones:
  *   --libro=<id>       la hoja de Google del catálogo del Apps Script. Su ID
@@ -38,7 +38,7 @@ import {
   type ResponsableEnErp,
   type ResponsableLegado,
 } from "../apps/web/src/lib/importacion-responsables";
-import { ejecutarLote, leerBanderas, opcion, verificarDestino } from "./guardas";
+import { destinoSugerido, ejecutarLote, leerBanderas, opcion, verificarDestino } from "./guardas";
 import { leerPestana } from "./hoja-apps-script";
 
 config({ path: "apps/web/.env.local" });
@@ -104,7 +104,7 @@ function reportar(plan: PlanResponsables): void {
     "Da de baja a uno en el ERP o en la hoja, y vuelve a correr esto.",
   );
   lista(
-    "🔁  La hoja trae dos veces a la misma persona activa en la misma OT (gana la primera):",
+    "🔁  Renglones repetidos en la hoja: la misma persona activa dos veces, o el mismo historial (gana el primero):",
     plan.repetidos.map((r) => `[fila ${r.fila}] ${r.folio} · ${r.correo} — ya venía en la fila ${r.primeraFila}`),
   );
   lista(
@@ -190,7 +190,7 @@ async function main() {
     return;
   }
   if (!banderas.escribe) {
-    console.log(`\n👀  Solo reporte. Para escribir: --aplicar --destino=${HOST}\n`);
+    console.log(`\n👀  Solo reporte. Para escribir: --aplicar --destino=${destinoSugerido(HOST)}\n`);
     return;
   }
 

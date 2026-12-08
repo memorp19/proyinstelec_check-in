@@ -216,6 +216,22 @@ describe("planearResponsables", () => {
     expect(plan.sinUsuario).toEqual([]);
   });
 
+  it("el mismo renglón de historial copiado dos veces entra una sola vez", () => {
+    const plan = planearResponsables({
+      responsables: [
+        hoja("OT001260", "a@empresa.test", "2026-11-01T15:00:00Z", false),
+        hoja("OT001260", "a@empresa.test", "2026-11-01T15:00:00Z", false),
+        hoja("OT001260", "a@empresa.test", "2026-11-05T15:00:00Z", false),
+      ],
+      folios: FOLIOS,
+      enErp: [],
+      usuarios: USUARIOS,
+    });
+    expect(plan.historial).toHaveLength(2);
+    expect(plan.repetidos).toHaveLength(1);
+    expect(plan.repetidos[0].primeraFila).toBe(plan.historial[0].fila);
+  });
+
   it("la misma persona activa dos veces en la hoja: gana la primera", () => {
     const plan = planearResponsables({
       responsables: [
@@ -278,7 +294,9 @@ describe("sentenciasResponsables", () => {
       2,
     ]);
     expect(bitAlta.texto).toMatch(/'RESPONSABLE_OT_IMPORTADO'/);
-    expect(bitAlta.valores.slice(0, 3)).toEqual(["id-2", "importador", "OT001260"]);
+    // La referencia sigue la convención del ERP para una OT (`OT#folio`), para
+    // que un filtro de bitácora por OT encuentre también lo importado.
+    expect(bitAlta.valores.slice(0, 3)).toEqual(["id-2", "importador", "OT#OT001260"]);
     expect(bitAlta.valores.at(-1)).toMatch(/activo en el slot 2 · asignado el 14\/11\/2026 09:00 \(hora de México\)/);
     expect(historial.valores.slice(-2)).toEqual([false, 1]);
   });

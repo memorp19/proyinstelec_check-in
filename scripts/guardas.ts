@@ -16,7 +16,10 @@ export interface Banderas {
   aplicar: boolean;
   /** Escribe y revierte: comprueba tipos y restricciones sin dejar renglones. */
   ensayo: boolean;
-  /** El host que quien ejecuta afirma tener delante. */
+  /**
+   * Lo que quien ejecuta afirma tener delante: el host, o `host/base` cuando
+   * la base no es `neondb` (ver `verificarDestino`).
+   */
   destino: string | null;
   escribe: boolean;
 }
@@ -53,11 +56,38 @@ export function baseConectada(host: string, url = process.env.DATABASE_URL): str
   if (!url) return null;
   try {
     const u = new URL(url);
-    if (u.host !== host) return null;
+    // Con o sin puerto: los scripts sacan el host con `.host`, pero uno que
+    // usara `.hostname` no debe apagar esta revisión sin decir nada.
+    if (u.host !== host && u.hostname !== host) return null;
     return decodeURIComponent(u.pathname.replace(/^\/+/, "")) || null;
   } catch {
     return null;
   }
+}
+
+/**
+ * Lo que hay que escribir en `--destino` para la base conectada: el host solo
+ * en `neondb`, `host/base` en cualquier otra. Es lo que los scripts sugieren
+ * al terminar un reporte; sugerir el host solo en otra base haría fallar la
+ * guarda al seguir la indicación.
+ */
+export function destinoSugerido(host: string, url = process.env.DATABASE_URL): string {
+  const base = baseConectada(host, url);
+  return base && base !== BASE_POR_OMISION ? `${host}/${base}` : host;
+}
+
+/**
+ * Dos hosts que son la misma base de Neon.
+ *
+ * Cada rama tiene dos: el directo (`ep-xxx.…`) y el del pooler
+ * (`ep-xxx-pooler.…`). Si `PRODUCTION_DATABASE_HOST` tiene uno y
+ * `DATABASE_URL` el otro, comparar el texto tal cual dejaría pasar una
+ * escritura a producción.
+ */
+export function mismoEndpoint(a: string, b: string): boolean {
+  const normal = (h: string) =>
+    h.trim().toLowerCase().replace(/:\d+$/, "").replace(/^([^.]+)-pooler\./, "$1.");
+  return normal(a) === normal(b);
 }
 
 /**
@@ -74,7 +104,7 @@ export function baseConectada(host: string, url = process.env.DATABASE_URL): str
  */
 export function verificarDestino(host: string, banderas: Banderas, queHace: string): void {
   const base = baseConectada(host);
-  const destinoCompleto = base && base !== BASE_POR_OMISION ? `${host}/${base}` : host;
+  const destinoCompleto = destinoSugerido(host);
   console.log(`🔌  Base: ${host}${base ? ` · base «${base}»` : ""}\n`);
 
   const produccion = process.env.PRODUCTION_DATABASE_HOST?.trim();
@@ -93,7 +123,7 @@ export function verificarDestino(host: string, banderas: Banderas, queHace: stri
     process.exit(1);
   }
 
-  if (produccion && host === produccion) {
+  if (produccion && mismoEndpoint(host, produccion)) {
     console.error(
       `❌  ${host} es el host de producción (PRODUCTION_DATABASE_HOST).\n` +
         `    ${queHace}; no se ejecuta aquí.\n` +
