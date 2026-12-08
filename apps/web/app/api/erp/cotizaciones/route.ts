@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/src/auth";
+import { anioEnMexico } from "@/src/lib/anio-mexico";
 import { exigirPermiso } from "@/src/lib/permisos";
 import {
   buscarCotizaciones,
@@ -17,7 +18,10 @@ export async function GET(req: NextRequest) {
   if (rechazo) return NextResponse.json({ error: rechazo.error }, { status: rechazo.status });
 
   const q = req.nextUrl.searchParams;
-  const anio = parseInt(q.get("anio") ?? String(new Date().getFullYear()), 10);
+  // Sin año, el de México: el servidor está en UTC y desde las 18:00 del 31
+  // de diciembre ya diría el siguiente. Aquí también sale el número que se
+  // propone para el alta, así que una 001 del año nuevo saldría antes de tiempo.
+  const anio = parseInt(q.get("anio") ?? String(anioEnMexico()), 10);
 
   try {
     if (q.get("siguiente") === "1") {
