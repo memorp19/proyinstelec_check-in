@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/src/auth";
+import { anioEnMexico } from "@/src/lib/anio-mexico";
 import { exigirPermiso } from "@/src/lib/permisos";
 import { buscarCotizaciones } from "@/src/lib/cotizaciones";
 
@@ -9,8 +10,11 @@ export async function GET(req: NextRequest) {
   const rechazo = exigirPermiso(session?.user, "cotizaciones.aprobar");
   if (rechazo) return NextResponse.json({ error: rechazo.error }, { status: rechazo.status });
 
+  // La pantalla no manda el año: sale de aquí. Con el del servidor (UTC), la
+  // bandeja se abriría en el año nuevo, vacía, desde las 18:00 del 31 de
+  // diciembre en México.
   const anio = parseInt(
-    req.nextUrl.searchParams.get("anio") ?? String(new Date().getFullYear()),
+    req.nextUrl.searchParams.get("anio") ?? String(anioEnMexico()),
     10,
   );
 
