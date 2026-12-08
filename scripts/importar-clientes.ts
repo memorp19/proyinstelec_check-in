@@ -20,16 +20,19 @@
  *   pnpm clientes:importar --aplicar --destino=ep-xxx.neon.tech
  *
  * Opciones:
+ *   --libro=<id>        la hoja de Google con la pestaña Clientes (el Histórico
+ *                       del Apps Script). Sin esto, IMPORT_SHEET_CLIENTES_ID
  *   --archivo=<ruta>    lee un .xlsx en vez de Google Sheets. Con esto no
- *                       hacen falta IMPORT_SHEET_CLIENTES_ID ni la llave del
- *                       service account
+ *                       hacen falta ni el ID ni credenciales de Google
  *   --hoja=<nombre>     la pestaña a leer (default: Clientes)
  *   --reporte=<ruta>    guarda el reporte en JSON (ponlo fuera del repositorio)
  *   --sobrescribir      reemplaza los datos que ya existen y no coinciden
  *                       (solo con --aplicar; sin esto se reportan y no se tocan)
  *
  * Variables: DATABASE_URL y, opcionalmente, PRODUCTION_DATABASE_HOST. Sin
- * `--archivo`, además IMPORT_SHEET_CLIENTES_ID y DRIVE_SERVICE_ACCOUNT_KEY.
+ * `--archivo`, Google se lee en solo lectura: con GOOGLE_OAUTH_CLIENTE, con el
+ * OAuth de desarrollo (`pnpm google:login`); sin ella, con la cuenta de
+ * servicio (DRIVE_SERVICE_ACCOUNT_KEY), que necesita acceso a la hoja.
  */
 import { config } from "dotenv";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -45,7 +48,8 @@ import {
   type FilaClienteExcel,
   type Plan,
 } from "../apps/web/src/lib/importacion-clientes";
-import { ejecutarLote, leerBanderas, opcion, verificarDestino } from "./guardas";
+import { destinoSugerido, ejecutarLote, leerBanderas, opcion, verificarDestino } from "./guardas";
+import { googleSoloLectura } from "./hoja-apps-script";
 
 config({ path: "apps/web/.env.local" });
 
@@ -72,11 +76,11 @@ if (!process.env.DATABASE_URL) {
   console.error("❌  Falta DATABASE_URL (apps/web/.env.local)");
   process.exit(1);
 }
-const SHEET_ID = process.env.IMPORT_SHEET_CLIENTES_ID;
+const SHEET_ID = opcion("libro") ?? process.env.IMPORT_SHEET_CLIENTES_ID;
 if (!ARCHIVO && !SHEET_ID) {
   console.error(
-    "❌  Falta IMPORT_SHEET_CLIENTES_ID (apps/web/.env.local): es el archivo de\n" +
-      "    Google con la hoja «Clientes». Es el mismo que usa import:erp.\n" +
+    "❌  Falta de dónde leer: --libro=<id> o IMPORT_SHEET_CLIENTES_ID (apps/web/.env.local).\n" +
+      "    Es el archivo de Google con la hoja «Clientes», el mismo que usa import:erp.\n" +
       "    O pasa un .xlsx exportado con --archivo=<ruta>.",
   );
   process.exit(1);
@@ -100,15 +104,12 @@ function leerDeArchivo(ruta: string): string[][] {
   return libro.filas(HOJA).filter((f) => f.numero >= 2).map((f) => filaDesdeCeldas(f.celdas));
 }
 
+/**
+ * Por la misma puerta que el resto del ERP (`autenticar`), y solo lectura:
+ * cualquier petición que no sea GET se rechaza antes de salir.
+ */
 async function leerDeSheets(): Promise<string[][]> {
-  const keyJson = process.env.DRIVE_SERVICE_ACCOUNT_KEY;
-  if (!keyJson) throw new Error("Falta DRIVE_SERVICE_ACCOUNT_KEY (scope sheets.readonly)");
-  const parsed = JSON.parse(keyJson);
-  const auth = new google.auth.JWT({
-    email: parsed.client_email,
-    key: parsed.private_key,
-    scopes: ["https://www.googleapis.com/auth/spreadsheets.readonly"],
-  });
+  const auth = await googleSoloLectura("https://www.googleapis.com/auth/spreadsheets.readonly");
   const sheets = google.sheets({ version: "v4", auth });
 
   // Desde la fila 2: la 1 es el encabezado. El rango es el mismo que lee
@@ -347,7 +348,7 @@ async function main() {
   }
 
   if (!banderas.escribe) {
-    console.log(`\n👀  Solo reporte. Para escribir: --aplicar --destino=${HOST}\n`);
+    console.log(`\n👀  Solo reporte. Para escribir: --aplicar --destino=${destinoSugerido(HOST)}\n`);
     return;
   }
 
