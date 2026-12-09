@@ -11,10 +11,20 @@
  * masiva no tiene por qué saber más que ella. Para pisarlo está `sobrescribir`,
  * que es una decisión y no un efecto secundario.
  *
+ * Las empresas se crean solo con `crear`: es para una base sin catálogo (el
+ * ensayo del corte), donde `importar:2026` daría de alta cada nombre del
+ * Control como cliente nuevo si el catálogo no estuviera antes.
+ *
+ * Los renombres de `scripts/alias-clientes.json` valen aquí igual que en
+ * `importar:2026`: si un nombre de la hoja es una llave del alias, sus
+ * contactos van a la empresa que dice el alias. Así las dos cargas no pueden
+ * decidir distinto qué empresa es cuál.
+ *
  * Sin base y sin red: todo entra como dato para poder probarlo entero.
  */
 import { normalizarNombreContacto, normalizarRazonSocial } from "./clientes";
 import { texto, type Fila } from "./excel";
+import { normalizarRazon } from "./importacion-2026";
 
 // ── Lo que trae la hoja ───────────────────────────────────────────────────────
 
@@ -198,7 +208,20 @@ export interface SinCliente {
   filas: number[];
 }
 
+/** Una empresa que se da de alta con `crear`. */
+export interface ClienteNuevo {
+  id: string;
+  razonSocial: string;
+  razonNormalizada: string;
+  /** Los renglones de la hoja que la traen. */
+  filas: number[];
+}
+
 export interface Plan {
+  /** Empresas que se dan de alta. Solo con `crear`; sin eso van a `sinCliente`. */
+  clientesNuevos: ClienteNuevo[];
+  /** Renglones cuya empresa la decide el alias y no el nombre escrito. */
+  porAlias: Array<{ fila: number; razonSocial: string; destino: string }>;
   /**
    * La dirección de respaldo del cliente: la más repetida entre sus contactos.
    *
@@ -212,7 +235,7 @@ export interface Plan {
   /** Todo lo que se llena, para contarlo y enseñarlo campo por campo. */
   llenos: Lleno[];
   diferencias: Diferencia[];
-  /** Razones sociales de la hoja que no existen en el ERP. No se crean. */
+  /** Razones sociales de la hoja que no existen en el ERP, cuando no se pidió `crear`. */
   sinCliente: SinCliente[];
   /** Dos renglones para la misma persona de la misma empresa: gana el primero. */
   duplicados: Array<{ quien: string; fila: number; primeraFila: number }>;
@@ -368,16 +391,28 @@ function decidir(
 /**
  * Qué habría que escribir, sin escribir nada.
  *
- * Los clientes **no se crean**: una razón social que no está en el ERP se
- * reporta y se deja pasar. Dar de alta un cliente es una decisión con
+ * Sin `crear`, los clientes **no se crean**: una razón social que no está en
+ * el ERP se reporta y se deja pasar. Dar de alta un cliente es una decisión con
  * consecuencias —es a quien se le factura— y la hoja de control no es
  * autoridad suficiente; además, una diferencia de escritura crearía un
  * duplicado del que ya existe.
+ *
+ * Con `crear` sí: es la decisión explícita de tomar la hoja como el catálogo,
+ * que es lo que hace falta en una base vacía. Lo que evita el duplicado es que
+ * el emparejado es el mismo de siempre —normalizado y con alias—: se crea una
+ * empresa por razón social distinta, no una por renglón ni por escritura.
  */
 export function planearCarga(params: {
   filas: FilaClienteExcel[];
   clientes: ClienteEnErp[];
   sobrescribir?: boolean;
+  /** Dar de alta las empresas que no existen en vez de reportarlas. */
+  crear?: boolean;
+  /**
+   * `scripts/alias-clientes.json` sin su comentario: llave normalizada con la
+   * regla de `importar:2026` → razón social de destino.
+   */
+  alias?: Record<string, string>;
   /** El dominio de la empresa: un contacto de cliente no debería usarlo. */
   dominioInterno?: string;
   /** Inyectable para que las pruebas no dependan de uuid al azar. */
@@ -386,8 +421,19 @@ export function planearCarga(params: {
   const sobrescribir = params.sobrescribir ?? false;
   const dominio = (params.dominioInterno ?? "proyinstelec.mx").toLowerCase();
   const nuevoId = params.nuevoId ?? (() => crypto.randomUUID());
+  const alias = params.alias ?? {};
+
+  /**
+   * La razón social con la que se empareja un renglón: la del alias si su
+   * nombre es una llave, la escrita si no. La llave se busca con la regla de
+   * `importar:2026` porque el archivo de alias es suyo.
+   */
+  const destinoDe = (f: FilaClienteExcel) => alias[normalizarRazon(f.razonSocial)] ?? null;
+  const razonEfectiva = (f: FilaClienteExcel) => destinoDe(f) ?? f.razonSocial;
 
   const plan: Plan = {
+    clientesNuevos: [],
+    porAlias: [],
     direcciones: [],
     contactosNuevos: [],
     contactosActualizados: [],
@@ -419,6 +465,13 @@ export function planearCarga(params: {
       if (llave && !porNorm.has(llave)) porNorm.set(llave, c);
     }
   }
+  /**
+   * Los clientes con los que trabaja la corrida: los del ERP más los que se
+   * van creando. Una empresa nueva entra vacía —sin dirección ni contactos—,
+   * así que lo demás la trata igual que a una existente: todo se llena.
+   */
+  const clientes = [...params.clientes];
+  const nuevos = new Map<string, ClienteNuevo>();
   const sinCliente = new Map<string, SinCliente>();
   // ID Emp -> las razones sociales distintas que se le vieron, con sus filas.
   const razonesPorId = new Map<string, Map<string, number[]>>();
@@ -484,13 +537,33 @@ export function planearCarga(params: {
       continue;
     }
 
-    const cliente = porNorm.get(norm);
+    const destino = destinoDe(f);
+    if (destino) plan.porAlias.push({ fila: f.fila, razonSocial: f.razonSocial, destino });
+    const razon = aplanar(razonEfectiva(f));
+    const normEfectiva = normalizarRazonSocial(razon);
+
+    let cliente = porNorm.get(normEfectiva);
+    if (!cliente && params.crear) {
+      const nuevo: ClienteNuevo = {
+        id: nuevoId(),
+        razonSocial: razon,
+        razonNormalizada: normEfectiva,
+        filas: [],
+      };
+      cliente = { id: nuevo.id, razonSocial: razon, razonNormalizada: normEfectiva, direccion: null, contactos: [] };
+      porNorm.set(normEfectiva, cliente);
+      clientes.push(cliente);
+      contactosDe.set(cliente.id, new Map());
+      nuevos.set(cliente.id, nuevo);
+      plan.clientesNuevos.push(nuevo);
+    }
     if (!cliente) {
-      const ya = sinCliente.get(norm);
+      const ya = sinCliente.get(normEfectiva);
       if (ya) ya.filas.push(f.fila);
-      else sinCliente.set(norm, { razonSocial: f.razonSocial, normalizada: norm, filas: [f.fila] });
+      else sinCliente.set(normEfectiva, { razonSocial: razon, normalizada: normEfectiva, filas: [f.fila] });
       continue;
     }
+    nuevos.get(cliente.id)?.filas.push(f.fila);
 
     // La dirección del renglón es de la PERSONA, no de la empresa: una misma
     // empresa puede atender desde varios sitios. Un renglón sin contacto solo
@@ -606,7 +679,7 @@ export function planearCarga(params: {
 
   // ── El respaldo del cliente: la dirección más repetida entre sus contactos ─
   for (const [clienteId, vistas] of direccionesVistas) {
-    const cliente = params.clientes.find((c) => c.id === clienteId)!;
+    const cliente = clientes.find((c) => c.id === clienteId)!;
     const ganadora = masRepetida(vistas);
     const d = decidir(
       "dirección",
@@ -628,13 +701,13 @@ export function planearCarga(params: {
   // ── Nombres que se contienen, dentro del mismo cliente ────────────────────
   // Se miran los de la hoja y los que ya están en el ERP: el par puede estar
   // repartido entre las dos fuentes, que es como se crea el duplicado.
-  for (const cliente of params.clientes) {
+  for (const cliente of clientes) {
     const vistos = new Map<string, { nombre: string; fila: number }>();
     for (const c of cliente.contactos) {
       vistos.set(normalizarNombreContacto(c.nombre), { nombre: c.nombre, fila: 0 });
     }
     for (const f of params.filas) {
-      if (porNorm.get(normalizarRazonSocial(f.razonSocial))?.id !== cliente.id) continue;
+      if (porNorm.get(normalizarRazonSocial(aplanar(razonEfectiva(f))))?.id !== cliente.id) continue;
       const n = normalizarNombreContacto(f.contacto);
       if (n && !vistos.has(n)) vistos.set(n, { nombre: f.contacto, fila: f.fila });
     }
@@ -680,6 +753,16 @@ export function planearCarga(params: {
  * ejecutarla, para que el guion arme el lote y lo mande en una transacción.
  */
 type ConsultaSql<T> = (plantilla: TemplateStringsArray, ...valores: unknown[]) => T;
+
+/**
+ * El alta de una empresa. Sin `ON CONFLICT`, a propósito: `clientes` no tiene
+ * índice único, y la protección contra el duplicado es el plan, que vuelve a
+ * leer la base en cada corrida y ya encuentra lo que creó la anterior.
+ */
+export function insertarCliente<T>(sql: ConsultaSql<T>, c: ClienteNuevo, usuario: string): T {
+  return sql`INSERT INTO clientes (id, razon_social, razon_normalizada, created_by)
+     VALUES (${c.id}, ${c.razonSocial}, ${c.razonNormalizada}, ${usuario})`;
+}
 
 export function actualizarDireccion<T>(
   sql: ConsultaSql<T>,
@@ -751,9 +834,13 @@ export function actualizarContacto<T>(
   return consultas;
 }
 
-/** Todas las sentencias del plan, en el orden en que tienen que ir. */
-export function sentenciasDelPlan<T>(sql: ConsultaSql<T>, plan: Plan): T[] {
+/**
+ * Todas las sentencias del plan, en el orden en que tienen que ir: las
+ * empresas nuevas primero, porque su dirección y sus contactos las citan.
+ */
+export function sentenciasDelPlan<T>(sql: ConsultaSql<T>, plan: Plan, usuario = "importador"): T[] {
   return [
+    ...plan.clientesNuevos.map((c) => insertarCliente(sql, c, usuario)),
     ...plan.direcciones.map((d) => actualizarDireccion(sql, d)),
     ...plan.contactosNuevos.map((c) => insertarContacto(sql, c)),
     ...plan.contactosActualizados.flatMap((c) => actualizarContacto(sql, c)),

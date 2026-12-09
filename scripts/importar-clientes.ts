@@ -11,15 +11,25 @@
  *
  * La regla: **solo llena lo que está vacío**. Un dato que ya existe y no
  * coincide se reporta y no se toca — pudo corregirlo una persona después de la
- * última carga, y esto no sabe más que ella. Tampoco crea clientes: una razón
- * social que no está en el ERP se reporta.
+ * última carga, y esto no sabe más que ella. Sin `--crear` tampoco crea
+ * clientes: una razón social que no está en el ERP se reporta.
+ *
+ * Los alias de `scripts/alias-clientes.json` valen aquí igual que en
+ * `importar:2026`: un nombre que es llave del alias manda sus contactos a la
+ * empresa de destino.
  *
  * Uso, desde la raíz del repositorio:
  *   pnpm clientes:importar                                    # solo reporta
- *   pnpm clientes:importar --ensayo  --destino=ep-xxx.neon.tech
- *   pnpm clientes:importar --aplicar --destino=ep-xxx.neon.tech
+ *   pnpm clientes:importar --ensayo  --destino=ep-xxx.neon.tech[/base]
+ *   pnpm clientes:importar --aplicar --destino=ep-xxx.neon.tech[/base]
  *
  * Opciones:
+ *   --crear             da de alta las empresas de la hoja que no existen en
+ *                       el ERP, con sus contactos. Es para una base sin
+ *                       catálogo (el ensayo del corte): va ANTES de
+ *                       importar:2026, para que ese no cree un cliente por
+ *                       cada forma de escribir el nombre
+ *   --usuario=<quien>   queda en `created_by` de las empresas (default: importador)
  *   --libro=<id>        la hoja de Google con la pestaña Clientes (el Histórico
  *                       del Apps Script). Sin esto, IMPORT_SHEET_CLIENTES_ID
  *   --archivo=<ruta>    lee un .xlsx en vez de Google Sheets. Con esto no
@@ -69,6 +79,21 @@ const DOMINIO = (process.env.GOOGLE_WORKSPACE_DOMAIN ?? "proyinstelec.mx").toLow
  * las diferencias siempre, se vaya a escribir o no.
  */
 const SOBRESCRIBIR = process.argv.includes("--sobrescribir");
+
+/** Crear empresas también es una decisión aparte: sin ella, las que faltan se reportan. */
+const CREAR = process.argv.includes("--crear");
+const USUARIO = opcion("usuario") ?? "importador";
+
+/**
+ * Los renombres decididos a mano, los mismos que usa `importar:2026`. Se lee
+ * el mismo archivo y no una copia, para que las dos cargas no puedan decidir
+ * distinto qué empresa es cuál.
+ */
+const ALIAS: Record<string, string> = Object.fromEntries(
+  Object.entries(JSON.parse(readFileSync("scripts/alias-clientes.json", "utf-8")) as Record<string, unknown>).filter(
+    (e): e is [string, string] => !e[0].startsWith("_") && typeof e[1] === "string",
+  ),
+);
 
 const banderas = leerBanderas();
 
@@ -194,9 +219,22 @@ const lista = (titulo: string, renglones: string[], nota?: string) => {
 function reportar(plan: Plan, clientes: ClienteEnErp[], ignoradas: number[]): void {
   console.log(`\n🗃️  Contra ${HOST}: ${clientes.length} clientes en el ERP\n`);
   console.log(
-    `    ${plan.direcciones.length} direcciones · ${plan.contactosNuevos.length} contactos nuevos · ` +
+    `    ${plan.clientesNuevos.length} empresas nuevas · ` +
+      `${plan.direcciones.length} direcciones · ${plan.contactosNuevos.length} contactos nuevos · ` +
       `${plan.contactosActualizados.length} contactos con campos llenados · ` +
       `${plan.diferencias.length} diferencias`,
+  );
+
+  lista(
+    "🏢  Empresas que se dan de alta (--crear):",
+    plan.clientesNuevos.map((c) => `${c.razonSocial}   (filas ${c.filas.join(", ")})`),
+  );
+
+  // Se listan siempre: un alias manda contactos a otra empresa, y eso tiene
+  // que poder verse antes de escribir.
+  lista(
+    "🔀  Renglones que van a otra empresa por alias (scripts/alias-clientes.json):",
+    plan.porAlias.map((a) => `[${String(a.fila).padStart(4)}] ${a.razonSocial}  →  ${a.destino}`),
   );
 
   // La del cliente es el respaldo: la que usa el documento cuando no encuentra
@@ -244,7 +282,7 @@ function reportar(plan: Plan, clientes: ClienteEnErp[], ignoradas: number[]): vo
   lista(
     "❓  Razones sociales de la hoja que no existen en el ERP:",
     plan.sinCliente.map((s) => `${s.razonSocial}   (filas ${s.filas.join(", ")})`),
-    "No se crean. Dalas de alta en el ERP y vuelve a correr esto.",
+    "No se crean. Dalas de alta en el ERP, o corre esto con --crear, y vuelve a correrlo.",
   );
 
   lista(
@@ -320,8 +358,12 @@ async function main() {
     : banderas.aplicar
       ? ""
       : "  (REPORTE — no escribe nada)";
-  console.log(`\n🏢  Catálogo de clientes${modo}\n`);
-  verificarDestino(HOST, banderas, "Este script escribe direcciones y contactos de clientes");
+  console.log(`\n🏢  Catálogo de clientes${modo}${CREAR ? " · con --crear: da de alta las empresas que falten" : ""}\n`);
+  verificarDestino(
+    HOST,
+    banderas,
+    CREAR ? "Este script da de alta empresas y sus contactos" : "Este script escribe direcciones y contactos de clientes",
+  );
 
   const { filas, ignoradas, leidas, de } = await leerFuente();
   console.log(`📄  ${de} · hoja ${HOJA} · ${leidas} renglones, ${filas.length} con razón social\n`);
@@ -331,6 +373,8 @@ async function main() {
     filas,
     clientes,
     sobrescribir: SOBRESCRIBIR,
+    crear: CREAR,
+    alias: ALIAS,
     dominioInterno: DOMINIO,
   });
   reportar(plan, clientes, ignoradas);
@@ -341,7 +385,7 @@ async function main() {
     console.log(`\n💾  Reporte en ${REPORTE}`);
   }
 
-  const lote = sentenciasDelPlan(sql, plan);
+  const lote = sentenciasDelPlan(sql, plan, USUARIO);
   if (lote.length === 0) {
     console.log("\n✅  No hay nada que escribir.\n");
     return;
@@ -362,7 +406,8 @@ async function main() {
   }
 
   console.log(
-    `\n✅  Aplicado: ${plan.direcciones.length} direcciones, ${plan.contactosNuevos.length} contactos nuevos, ` +
+    `\n✅  Aplicado: ${plan.clientesNuevos.length} empresas nuevas, ` +
+      `${plan.direcciones.length} direcciones, ${plan.contactosNuevos.length} contactos nuevos, ` +
       `${plan.contactosActualizados.length} actualizados (${lote.length} sentencias).\n`,
   );
 }
