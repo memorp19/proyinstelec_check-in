@@ -16,7 +16,7 @@
  * - El **estatus de la OT** es la excepción: esa columna solo existe en el
  *   Control de Órdenes de Trabajo.
  */
-import { type Celda, texto } from "./excel";
+import { type Celda, fechaDeSerial, texto } from "./excel";
 import { folioCotizacion, folioOT } from "./folios";
 
 // ── Hallazgos ─────────────────────────────────────────────────────────────────
@@ -199,11 +199,41 @@ export interface Ajuste {
    * validación cruzada no encontraría la OT y su estatus se perdería.
    */
   equivalenciaOt?: string;
+  /**
+   * Fecha de solicitud `AAAA-MM-DD` para una fila que la trae vacía.
+   *
+   * Es un puente, no una corrección: la fecha se captura en el Control, y esto
+   * existe para que el ensayo no se detenga mientras tanto (307 y 308 v0, dic
+   * 2026, con la evidencia en el motivo). Por eso **nunca pisa** una fecha que
+   * el Control sí trae: si las dos difieren, manda el Control y se avisa.
+   */
+  fechaSolicitud?: string;
   motivo: string;
 }
 
 /** Los campos que un ajuste puede cambiar, para validar que cambie alguno. */
-const CAMPOS_AJUSTABLES = ["estatus", "ordenCompra", "folioOt"] as const;
+const CAMPOS_AJUSTABLES = ["estatus", "ordenCompra", "folioOt", "fechaSolicitud"] as const;
+
+/**
+ * `AAAA-MM-DD` → serial de Excel del día, o null si no es una fecha real o cae
+ * fuera del rango que se acepta en las celdas.
+ *
+ * `Date.UTC` convierte un 30 de febrero en 2 de marzo sin quejarse; la vuelta
+ * de comprobación lo rechaza, porque esa fecha nadie la escribió.
+ */
+export function serialDeDia(iso: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return null;
+  const [anio, mes, dia] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const ms = Date.UTC(anio, mes - 1, dia);
+  const f = new Date(ms);
+  if (f.getUTCFullYear() !== anio || f.getUTCMonth() !== mes - 1 || f.getUTCDate() !== dia) {
+    return null;
+  }
+  // 25 569 es el serial del 1970-01-01, el cero de Date.
+  const serial = ms / 86_400_000 + 25_569;
+  return serial >= SERIAL_MINIMO && serial <= SERIAL_MAXIMO ? serial : null;
+}
 
 export interface LecturaAjustes {
   ajustes: Ajuste[];
@@ -259,6 +289,17 @@ export function leerAjustes(crudo: unknown): LecturaAjustes {
       return;
     }
     vistos.add(clave);
+
+    if ("fechaSolicitud" in a && (typeof a.fechaSolicitud !== "string" || serialDeDia(a.fechaSolicitud) === null)) {
+      hallazgos.push(
+        bloqueante(
+          "ajuste-invalido",
+          clave,
+          `"fechaSolicitud" debe ser una fecha real AAAA-MM-DD entre 2023 y 2030 (dice ${JSON.stringify(a.fechaSolicitud)})`,
+        ),
+      );
+      return;
+    }
 
     const cambia = CAMPOS_AJUSTABLES.some((k) => k in a);
     if (!cambia && !("equivalenciaOt" in a)) {
@@ -337,14 +378,44 @@ export function aplicarAjustes(filas: FilaCotizacion[], ajustes: Ajuste[]): Apli
       cambios.push(`en los controles aparece como ${a.equivalenciaOt}`);
     }
 
+    let avisado = false;
+    if (a.fechaSolicitud !== undefined) {
+      const serial = serialDeDia(a.fechaSolicitud);
+      if (serial === null) {
+        // leerAjustes ya lo filtra; esto cubre a quien llame sin pasar por ahí.
+        hallazgos.push(bloqueante("ajuste-invalido", ref, `"fechaSolicitud" ilegible: ${a.fechaSolicitud}`));
+        avisado = true;
+      } else if (fila.fechaSolicitud === null) {
+        const antes = fila.fechaSolicitudCruda ? `"${fila.fechaSolicitudCruda}"` : "(vacía)";
+        cambios.push(`fecha de solicitud ${antes} → ${a.fechaSolicitud}`);
+        fila.fechaSolicitud = serial;
+      } else if (Math.trunc(fila.fechaSolicitud) !== serial) {
+        // La fecha se captura en el Control; el ajuste solo cubre el hueco. Si
+        // el Control ya trae otra, alguien la capturó a propósito y es la que
+        // se carga: pisarla escondería justo la discrepancia que hay que ver.
+        const enControl = fechaDeSerial(fila.fechaSolicitud).toISOString().slice(0, 10);
+        hallazgos.push(
+          aviso(
+            "ajuste-fecha-distinta",
+            ref,
+            `El Control ya trae fecha de solicitud ${enControl} y el ajuste dice ${a.fechaSolicitud}; ` +
+              "se carga la del Control. Revisa cuál es la buena y quita la entrada",
+          ),
+        );
+        avisado = true;
+      }
+    }
+
     if (cambios.length === 0) {
-      hallazgos.push(
-        aviso(
-          "ajuste-innecesario",
-          ref,
-          "La fila ya está como pide el ajuste; probablemente el Excel ya se corrigió y la entrada sobra",
-        ),
-      );
+      if (!avisado) {
+        hallazgos.push(
+          aviso(
+            "ajuste-innecesario",
+            ref,
+            "La fila ya está como pide el ajuste; probablemente el Excel ya se corrigió y la entrada sobra",
+          ),
+        );
+      }
       continue;
     }
 

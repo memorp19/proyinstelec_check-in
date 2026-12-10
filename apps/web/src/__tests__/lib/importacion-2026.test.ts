@@ -14,6 +14,7 @@ import {
   resolverCliente,
   resolverFolioOT,
   revisarCotizacion,
+  serialDeDia,
   versionesNoAsignadas,
   type Ajuste,
   type FilaCotizacion,
@@ -548,6 +549,41 @@ describe("leerAjustes", () => {
     expect(leerAjustes({}).hallazgos[0].tipo).toBe("ajustes-ilegibles");
     expect(leerAjustes(null).hallazgos[0].tipo).toBe("ajustes-ilegibles");
   });
+
+  // El caso de la 307 y la 308 v0: solo la fecha, sin tocar el estatus.
+  it("acepta un ajuste que solo trae fecha de solicitud", () => {
+    const r = leerAjustes({
+      ajustes: [{ cotizacion: 307, anio: 2026, version: 0, fechaSolicitud: "2026-11-18", motivo: "Carpeta y ACT del 18 nov." }],
+    });
+    expect(r.hallazgos).toEqual([]);
+    expect(r.ajustes[0].fechaSolicitud).toBe("2026-11-18");
+  });
+
+  // Una fecha mal escrita que pasara en silencio cargaría otro día, o ninguno.
+  it("bloquea una fecha de solicitud que no es AAAA-MM-DD real y en rango", () => {
+    for (const fechaSolicitud of ["18/11/2026", "2026-11-31", "2026-02-29", "2019-11-18", "2026-1-8", 46344, null, ""]) {
+      const r = leerAjustes({ ajustes: [{ ...bueno, fechaSolicitud }] });
+      expect(r.ajustes, String(fechaSolicitud)).toEqual([]);
+      expect(r.hallazgos[0].tipo).toBe("ajuste-invalido");
+      expect(r.hallazgos[0].severidad).toBe("bloqueante");
+      expect(r.hallazgos[0].mensaje).toContain("fechaSolicitud");
+    }
+  });
+});
+
+describe("serialDeDia", () => {
+  it("da el serial de Excel del día", () => {
+    expect(serialDeDia("2026-11-18")).toBe(46344);
+    expect(serialDeDia("2023-01-01")).toBe(44927);
+    expect(serialDeDia("2030-12-31")).toBe(47848);
+    expect(serialDeDia("2028-02-29")).toBe(46812);
+  });
+
+  it("rechaza lo que no es una fecha real o cae fuera del rango", () => {
+    for (const x of ["2026-02-30", "2026-13-01", "2022-12-31", "2031-01-01", "2026-11-18T10:00", "hoy"]) {
+      expect(serialDeDia(x), x).toBeNull();
+    }
+  });
 });
 
 describe("aplicarAjustes", () => {
@@ -677,6 +713,71 @@ describe("aplicarAjustes", () => {
     expect(r.aplicados).toEqual([]);
     expect(r.hallazgos).toEqual([]);
     expect(r.equivalencias.size).toBe(0);
+  });
+
+  describe("fecha de solicitud", () => {
+    const sinFecha = () =>
+      fila({ numero: 307, estatus: "PROCESO", fechaSolicitud: null, fechaSolicitudCruda: "" });
+    const deFecha = (p: Partial<Ajuste> = {}) =>
+      ajuste({ cotizacion: 307, estatus: undefined, fechaSolicitud: "2026-11-18", ...p });
+
+    it("llena la fecha vacía con el serial del día y lo reporta", () => {
+      const f = sinFecha();
+      const r = aplicarAjustes([f], [deFecha()]);
+
+      expect(f.fechaSolicitud).toBe(46344);
+      expect(f.estatus).toBe("PROCESO");
+      expect(r.aplicados[0].cambios).toEqual(["fecha de solicitud (vacía) → 2026-11-18"]);
+      expect(r.hallazgos).toEqual([]);
+    });
+
+    it("también cubre una fecha capturada como texto, y dice cuál era", () => {
+      const f = fila({ numero: 307, fechaSolicitud: null, fechaSolicitudCruda: "18 nov" });
+      const r = aplicarAjustes([f], [deFecha()]);
+      expect(f.fechaSolicitud).toBe(46344);
+      expect(r.aplicados[0].cambios).toEqual(['fecha de solicitud "18 nov" → 2026-11-18']);
+    });
+
+    // Cuando Eduardo la capture en el Control, la entrada sobra: avisa y no
+    // cuenta la hora que trae la celda.
+    it("si el Control ya trae ese día, la entrada sobra", () => {
+      const f = fila({ numero: 307, fechaSolicitud: 46344.52, fechaSolicitudCruda: "46344.52" });
+      const r = aplicarAjustes([f], [deFecha()]);
+
+      expect(f.fechaSolicitud).toBe(46344.52);
+      expect(r.aplicados).toEqual([]);
+      expect(r.hallazgos.map((h) => h.tipo)).toEqual(["ajuste-innecesario"]);
+    });
+
+    // La fecha va en el Control; pisarla escondería la discrepancia.
+    it("nunca pisa otra fecha del Control: manda el Control y avisa", () => {
+      const f = fila({ numero: 307, fechaSolicitud: 46343.5, fechaSolicitudCruda: "46343.5" });
+      const r = aplicarAjustes([f], [deFecha()]);
+
+      expect(f.fechaSolicitud).toBe(46343.5);
+      expect(r.aplicados).toEqual([]);
+      expect(r.hallazgos).toHaveLength(1);
+      expect(r.hallazgos[0]).toMatchObject({ tipo: "ajuste-fecha-distinta", severidad: "aviso", referencia: "307-2026 v0" });
+      expect(r.hallazgos[0].mensaje).toContain("2026-11-17");
+      expect(r.hallazgos[0].mensaje).toContain("2026-11-18");
+    });
+
+    it("con otro cambio en la misma entrada, ese sí se aplica", () => {
+      const f = fila({ numero: 307, fechaSolicitud: 46343.5, fechaSolicitudCruda: "46343.5" });
+      const r = aplicarAjustes([f], [deFecha({ estatus: "ASIGNADA" })]);
+
+      expect(f.estatus).toBe("ASIGNADA");
+      expect(r.aplicados[0].cambios).toEqual(["estatus ENVIADA → ASIGNADA"]);
+      expect(r.hallazgos.map((h) => h.tipo)).toEqual(["ajuste-fecha-distinta"]);
+    });
+
+    it("una fecha ilegible que no pasó por leerAjustes bloquea", () => {
+      const f = sinFecha();
+      const r = aplicarAjustes([f], [deFecha({ fechaSolicitud: "2026-02-30" })]);
+
+      expect(f.fechaSolicitud).toBeNull();
+      expect(r.hallazgos.map((h) => [h.tipo, h.severidad])).toEqual([["ajuste-invalido", "bloqueante"]]);
+    });
   });
 });
 

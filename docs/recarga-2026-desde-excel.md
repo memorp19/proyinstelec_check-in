@@ -297,11 +297,12 @@ Excel dice la verdad para su propio uso y aun así el ERP necesita otra cosa. Se
 lee después de los Excel y antes de que ninguna regla mire las filas.
 
 Cada entrada identifica la fila con `cotizacion`, `anio` y `version`, cambia
-solo los campos que nombra (`estatus`, `ordenCompra`, `folioOt`) y lleva un
+solo los campos que nombra (`estatus`, `ordenCompra`, `folioOt` y, como puente,
+`fechaSolicitud`) y lleva un
 `motivo` **obligatorio** — es lo que se revisa en el PR; sin él esto sería una
 lista de excepciones sin dueño.
 
-Las cuatro entradas actuales son de dos clases:
+Las cuatro entradas de estatus y OT son de dos clases:
 
 - **224, 232 y 254** pasan a `ASIGNADA` sin OC. El trabajo se ejecutó y la orden
   de compra del cliente no ha llegado; en el control siguen en `ENVIADA` hasta
@@ -312,6 +313,16 @@ Las cuatro entradas actuales son de dos clases:
   `equivalenciaOt`. Sin ella, la validación cruzada vería una discrepancia y el
   estatus de la OT se perdería, porque el Control de OT no tiene fila para la
   v2. La v0 y la v1 quedan `NO ASIGNADA` por la regla normal.
+
+**Excepción temporal: `fechaSolicitud`.** Una fecha de solicitud vacía *es* un
+error de captura, y su lugar es el Control. Pero la columna es NOT NULL y bloquea
+la carga entera, así que un ajuste puede llenarla (`"fechaSolicitud":
+"AAAA-MM-DD"`) para que el ensayo siga mientras se captura allá. Es un puente con
+reglas propias: el motivo lleva la evidencia de la fecha; **solo llena una fecha
+vacía** (o escrita como texto) y **nunca pisa** la que el Control sí trae. Si el
+Control trae el mismo día, avisa que la entrada sobra; si trae otro, se carga la
+del Control y avisa (`ajuste-fecha-distinta`). Así entraron la 307 v0 y la 308
+v0 en diciembre de 2026.
 
 Un ajuste que apunta a una fila inexistente, o que ya no cambia nada, **avisa y
 no se aplica**: quiere decir que el Excel ya se corrigió y la entrada sobra. No
