@@ -47,13 +47,6 @@
       "folioOt": "OT178262",
       "equivalenciaOt": "OT178261",
       "motivo": "El cliente trabaja con la v2; los controles conservan el folio de la v1 y el reporte PREPOP-OT178261 ya emitido. La v0 y la v1 quedan NO ASIGNADA por la regla normal, así que la OT solo cuelga de la v2."
-    },
-    {
-      "cotizacion": 242,
-      "anio": 2026,
-      "version": 1,
-      "estatus": "CANCELADA",
-      "motivo": "Versión vacía: no tiene documentos en Drive, ni actividad en el Weekly, ni rastro en la bitácora del Apps Script; la v2 la reemplazó el 13 nov. El Control la deja en PROCESO porque su lista de estatus no tiene CANCELADA, y así entraría al ERP como una versión abierta que nunca existió."
     }
   ]
 }
