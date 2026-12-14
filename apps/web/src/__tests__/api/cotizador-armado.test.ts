@@ -568,17 +568,25 @@ describe("POST revisión — el PDF definitivo", () => {
     consola.mockRestore();
   });
 
-  // Dos mandaron la misma versión a la vez: no es un fallo de Google.
-  it("si otra generación guardó primero, 409 y tampoco pasa", async () => {
+  /**
+   * Dos mandaron la misma versión a la vez: no es un fallo de Google, y lo de
+   * la otra persona ya quedó. «Sigue en PROCESO; vuelve a intentar» sería
+   * falso y lo mandaría a pelear por algo hecho.
+   */
+  it("si otra generación guardó primero, 409 con que recargue, y no la cambia de estatus", async () => {
     vi.mocked(generarPdfDefinitivo).mockRejectedValue(new ConflictoDePdf());
-    const consola = vi.spyOn(console, "error").mockImplementation(() => {});
 
     const r = await mandar();
 
     expect(r.status).toBe(409);
-    expect((await r.json()).error).toContain("se quedó el suyo");
+    const { error } = await r.json();
+    expect(error).toBe(
+      "Otra persona ya mandó esta versión a revisión o ya generó su PDF mientras tanto. " +
+        "Recarga para ver cómo quedó.",
+    );
+    expect(error).not.toContain("PROCESO");
+    expect(error).not.toContain("vuelve a intentar");
     expect(enviarARevision).not.toHaveBeenCalled();
-    consola.mockRestore();
   });
 
   it("con un hueco del documento no congela ni genera nada", async () => {

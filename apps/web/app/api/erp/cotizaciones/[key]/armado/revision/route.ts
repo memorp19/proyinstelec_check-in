@@ -108,6 +108,11 @@ export async function POST(req: NextRequest, { params }: { params: { key: string
     try {
       pdf = await generarPdfDefinitivo({ numero: key.numero, anio: key.anio, version });
     } catch (err) {
+      // Perder el reclamo no es un fallo: otro llegó primero y lo suyo quedó.
+      // «Vuelve a intentar» lo mandaría a pelear por algo que ya está hecho.
+      if (err instanceof ConflictoDePdf) {
+        return NextResponse.json({ error: MENSAJE_CONFLICTO }, { status: 409 });
+      }
       console.error("[erp/armado revision PDF]", err);
       const motivo = conPuntoFinal((err as Error).message);
       return NextResponse.json(
@@ -143,12 +148,12 @@ export async function POST(req: NextRequest, { params }: { params: { key: string
   }
 }
 
-/**
- * El código del fallo del PDF. 409 si otra generación de la misma versión
- * guardó primero: no es un fallo de Google.
- */
+/** Para quien perdió el reclamo del PDF: lo de la otra persona ya quedó. */
+const MENSAJE_CONFLICTO =
+  "Otra persona ya mandó esta versión a revisión o ya generó su PDF mientras tanto. " +
+  "Recarga para ver cómo quedó.";
+
+/** El código del fallo del PDF. El conflicto se contesta antes, con su propio texto. */
 function estatusDelFallo(err: unknown): number {
-  if (err instanceof ConflictoDePdf) return 409;
-  if (err instanceof FaltaConfiguracionDeDocumentos) return 503;
-  return 502;
+  return err instanceof FaltaConfiguracionDeDocumentos ? 503 : 502;
 }
