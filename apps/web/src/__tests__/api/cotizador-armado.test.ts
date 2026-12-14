@@ -14,6 +14,12 @@ vi.mock("@/src/lib/cotizador-db", () => ({
       this.name = "ConflictoDeEdicion";
     }
   },
+  ConflictoDePdf: class ConflictoDePdf extends Error {
+    constructor() {
+      super("Alguien más generó el PDF de esta versión al mismo tiempo y se quedó el suyo.");
+      this.name = "ConflictoDePdf";
+    }
+  },
 }));
 vi.mock("@/src/lib/cotizaciones-flujos", () => ({ enviarARevision: vi.fn() }));
 // El PDF definitivo tiene su propia prueba (lib/cotizador-pdf.test.ts): aquí se
@@ -28,6 +34,7 @@ const mockAuth = auth as unknown as ReturnType<typeof vi.fn>;
 
 import {
   ConflictoDeEdicion,
+  ConflictoDePdf,
   actualizarPrecios,
   catalogoVigente,
   congelarVersion,
@@ -557,6 +564,19 @@ describe("POST revisión — el PDF definitivo", () => {
 
     expect(r.status).toBe(503);
     expect((await r.json()).error).toContain("ERP_PLANTILLA_DOC_COTIZACION_ID");
+    expect(enviarARevision).not.toHaveBeenCalled();
+    consola.mockRestore();
+  });
+
+  // Dos mandaron la misma versión a la vez: no es un fallo de Google.
+  it("si otra generación guardó primero, 409 y tampoco pasa", async () => {
+    vi.mocked(generarPdfDefinitivo).mockRejectedValue(new ConflictoDePdf());
+    const consola = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const r = await mandar();
+
+    expect(r.status).toBe(409);
+    expect((await r.json()).error).toContain("se quedó el suyo");
     expect(enviarARevision).not.toHaveBeenCalled();
     consola.mockRestore();
   });

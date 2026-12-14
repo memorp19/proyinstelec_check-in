@@ -21,7 +21,7 @@ vi.mock("@/src/lib/cotizador-pdf", async (importarReal) => ({
 
 import { auth } from "@/src/auth";
 import { getVersion } from "@/src/lib/cotizaciones";
-import { generarPdfDefinitivo, SinCongelar } from "@/src/lib/cotizador-pdf";
+import { ConflictoDePdf, generarPdfDefinitivo, SinCongelar } from "@/src/lib/cotizador-pdf";
 import { FaltaConfiguracionDeDocumentos } from "@/src/lib/documentos-google";
 import { POST } from "@/app/api/erp/cotizaciones/[key]/documento/definitivo/route";
 
@@ -114,6 +114,16 @@ describe("POST /documento/definitivo", () => {
 
     expect(r.status).toBe(409);
     expect((await r.json()).error).toContain("no tiene nada congelado");
+  });
+
+  // El revisor y quien envía le dieron al botón a la vez.
+  it("si otra generación guardó primero: 409 con el porqué", async () => {
+    vi.mocked(generarPdfDefinitivo).mockRejectedValue(new ConflictoDePdf());
+
+    const r = await POST(pedir(), { params });
+
+    expect(r.status).toBe(409);
+    expect((await r.json()).error).toContain("se quedó el suyo");
   });
 
   it("sin la configuración de Google: 503", async () => {

@@ -14,6 +14,7 @@ import { dbFalso } from "../helpers/db-falso";
 import {
   guardarFoto,
   guardarIdsDeDocumento,
+  ConflictoDePdf,
   guardarPdfDefinitivo,
   leerCongelado,
 } from "@/src/lib/cotizador-db";
@@ -70,10 +71,13 @@ describe("guardarIdsDeDocumento (el borrador)", () => {
 });
 
 describe("guardarPdfDefinitivo", () => {
-  it("sin fecha nueva: una sola sentencia, con la marca de definitivo", async () => {
-    const db = usarDb([[]]);
+  const LEIDO = "2026-11-20T10:00:00.000Z";
+  const PDF = { ...V, docDriveId: "doc-d", pdfDriveId: "pdf-d", actualizadoEn: LEIDO };
 
-    await guardarPdfDefinitivo({ ...V, docDriveId: "doc-d", pdfDriveId: "pdf-d" });
+  it("sin fecha nueva: una sola sentencia, con la marca de definitivo", async () => {
+    const db = usarDb([[{ updatedAt: new Date() }]]);
+
+    await guardarPdfDefinitivo(PDF);
 
     expect(db.metodos().filter((m) => m === "update")).toHaveLength(1);
     expect(db.metodos()).not.toContain("batch");
@@ -82,17 +86,54 @@ describe("guardarPdfDefinitivo", () => {
     expect(set.pdfDefinitivoAt).toBeInstanceOf(Date);
   });
 
+  // El patrón de guardarArmado: UPDATE … WHERE updated_at = lo leído RETURNING.
+  it("reclama la versión con el updated_at que se leyó antes de generar", async () => {
+    const db = usarDb([[{ updatedAt: new Date() }]]);
+
+    await guardarPdfDefinitivo(PDF);
+
+    const where = db.llamadas.find((l) => l.metodo === "where")!.args[0];
+    expect(textoProfundo(where)).toContain("updated_at");
+    expect(db.metodos()).toContain("returning");
+  });
+
+  // Otra generación guardó primero: el updated_at ya no es el leído.
+  it("si el reclamo no encuentra la fila, ConflictoDePdf", async () => {
+    usarDb([[]]);
+    await expect(guardarPdfDefinitivo(PDF)).rejects.toBeInstanceOf(ConflictoDePdf);
+  });
+
   // La pantalla la lee del armado; el siguiente PDF, de la foto.
   it("con fecha nueva: la escribe en el armado y en la foto, en un mismo lote", async () => {
-    const db = usarDb([[]]);
+    const db = usarDb([[[{ updatedAt: new Date() }], []]]);
 
-    await guardarPdfDefinitivo({ ...V, docDriveId: "doc-d", pdfDriveId: "pdf-d", fecha: "2026-11-23" });
+    await guardarPdfDefinitivo({ ...PDF, fecha: "2026-11-23" });
 
     expect(db.metodos()).toContain("batch");
     const sets = db.llamadas.filter((l) => l.metodo === "set").map((l) => l.args[0] as Record<string, unknown>);
     expect(sets).toHaveLength(2);
     expect(textoProfundo(sets[0].documento)).toContain("'{fecha}'");
     expect(textoProfundo(sets[1].foto)).toContain("'{documento,fecha}'");
+  });
+
+  // El perdedor no le cambia la fecha a la foto del ganador.
+  it("con fecha nueva, la foto solo se toca si el reclamo entró", async () => {
+    const db = usarDb([[[{ updatedAt: new Date() }], []]]);
+
+    await guardarPdfDefinitivo({ ...PDF, fecha: "2026-11-23" });
+
+    const wheres = db.llamadas.filter((l) => l.metodo === "where").map((l) => textoProfundo(l.args[0]));
+    expect(wheres[0]).toContain("updated_at");
+    // La de la foto exige que el armado ya apunte a nuestro PDF.
+    expect(wheres.some((w) => w.includes("exists"))).toBe(true);
+    expect(wheres.some((w) => w.includes("pdf_drive_id"))).toBe(true);
+  });
+
+  it("con fecha nueva y el reclamo perdido, ConflictoDePdf", async () => {
+    usarDb([[[], []]]);
+    await expect(guardarPdfDefinitivo({ ...PDF, fecha: "2026-11-23" })).rejects.toBeInstanceOf(
+      ConflictoDePdf,
+    );
   });
 });
 

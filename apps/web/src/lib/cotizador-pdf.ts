@@ -23,6 +23,7 @@
  */
 import type { Cotizacion } from "./cotizaciones";
 import {
+  ConflictoDePdf,
   getArmado,
   guardarFoto,
   guardarPdfDefinitivo,
@@ -32,7 +33,9 @@ import {
 import { puedeArmar } from "./cotizador";
 import type { UsuarioSesion } from "./cotizador-permisos";
 import { generarDocumento } from "./cotizador/docs/generar";
-import { documentosDeGoogle, plantillaDeCotizacion } from "./documentos-google";
+import { documentosDeGoogle, plantillaDeCotizacion, type Documentos } from "./documentos-google";
+
+export { ConflictoDePdf };
 import { ensureCarpetaCotizacion, subirArchivoErp } from "./drive-erp";
 import { tienePermiso } from "./permisos";
 
@@ -55,9 +58,23 @@ export interface PdfDefinitivo {
 /**
  * Genera el PDF definitivo de una versión y lo guarda como el que se envía.
  *
- * Aparta el documento anterior (el borrador, o un definitivo previo) **después**
- * de tener el nuevo, como «Ver cotización»: si algo falla a medio camino, lo
- * que había sigue ahí.
+ * ── El orden ──
+ *
+ * 1. Generar el Doc y exportar el PDF (`generarDocumento`, **sin** anteriores).
+ * 2. Subir el PDF a Drive.
+ * 3. Guardar los ids nuevos (`guardarPdfDefinitivo`), reclamando la versión.
+ * 4. **Solo entonces** mandar a la papelera el Doc y el PDF anteriores (el
+ *    borrador, o un definitivo previo).
+ *
+ * Así, si la subida o el guardado fallan, la versión sigue apuntando al PDF
+ * anterior y ese PDF sigue vivo: en REVISION es el que el revisor aprobó.
+ *
+ * Si otra generación de la misma versión guardó primero (`ConflictoDePdf`),
+ * el Doc y el PDF que se acaban de crear se van a la papelera —nadie apunta a
+ * ellos— y el error sube para que la ruta conteste 409. Si el guardado falla
+ * por otra cosa, lo nuevo se queda en Drive: no se sabe si la escritura entró,
+ * y apapelerar un PDF al que la versión podría ya apuntar es peor que dejar un
+ * archivo de más.
  */
 export async function generarPdfDefinitivo(v: {
   numero: number;
@@ -91,8 +108,13 @@ export async function generarPdfDefinitivo(v: {
     );
   }
 
+  // Lo que se leyó antes de generar: con esto se reclama la versión al guardar.
+  const actualizadoEn = completo.actualizadoEn;
+  if (!actualizadoEn) throw new SinCongelar("Esta versión no tiene armado guardado en el ERP.");
+
   // Falla antes de tocar Drive si no hay plantilla configurada.
   const plantillaId = plantillaDeCotizacion();
+  const documentos = documentosDeGoogle();
   const carpeta = await ensureCarpetaCotizacion(v.numero, v.anio);
 
   const generado = await generarDocumento(
@@ -109,12 +131,9 @@ export async function generarPdfDefinitivo(v: {
       direccionContacto: foto.direccionContacto,
       direccionCliente: foto.direccionCliente,
     },
-    {
-      documentos: documentosDeGoogle(),
-      plantillaId,
-      carpetaId: carpeta.folderId,
-      anteriores: [completo.docDriveId, completo.pdfDriveId],
-    },
+    // Sin `anteriores`: generarDocumento los apartaría antes de la subida y
+    // del guardado. Se apartan aquí, al final.
+    { documentos, plantillaId, carpetaId: carpeta.folderId },
   );
 
   const pdf = await subirArchivoErp({
@@ -124,12 +143,28 @@ export async function generarPdfDefinitivo(v: {
     contenido: generado.pdf.contenido,
   });
 
-  await guardarPdfDefinitivo({
-    ...v,
-    docDriveId: generado.docId,
-    pdfDriveId: pdf.driveFileId,
-    fecha: generado.fechaEsNueva ? generado.fecha : undefined,
-  });
+  try {
+    await guardarPdfDefinitivo({
+      ...v,
+      docDriveId: generado.docId,
+      pdfDriveId: pdf.driveFileId,
+      fecha: generado.fechaEsNueva ? generado.fecha : undefined,
+      actualizadoEn,
+    });
+  } catch (err) {
+    if (err instanceof ConflictoDePdf) {
+      await aPapelera(documentos, [generado.docId, pdf.driveFileId]);
+    }
+    throw err;
+  }
+
+  // Ya guardado: la versión apunta a lo nuevo y lo anterior sobra.
+  const nuevos = new Set([generado.docId, pdf.driveFileId]);
+  const anteriores = [completo.docDriveId, completo.pdfDriveId].filter(
+    (id): id is string => !!id && !nuevos.has(id),
+  );
+  const fallidos = await aPapelera(documentos, anteriores);
+  if (fallidos > 0) avisos.push("No se pudo mandar a la papelera el documento anterior.");
 
   return {
     nombre: generado.nombre,
@@ -138,6 +173,23 @@ export async function generarPdfDefinitivo(v: {
     fecha: generado.fecha,
     avisos: [...avisos, ...generado.avisos],
   };
+}
+
+/**
+ * Manda archivos a la papelera sin dejar que un fallo tape lo demás: lo que
+ * importa ya está guardado (o el error que sube es otro). Devuelve cuántos
+ * no se pudieron.
+ */
+async function aPapelera(documentos: Documentos, ids: string[]): Promise<number> {
+  let fallidos = 0;
+  for (const id of ids) {
+    try {
+      await documentos.moverAPapelera(id);
+    } catch {
+      fallidos++;
+    }
+  }
+  return fallidos;
 }
 
 /**

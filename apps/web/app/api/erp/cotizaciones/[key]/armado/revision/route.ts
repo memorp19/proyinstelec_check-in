@@ -5,7 +5,7 @@ import { parseCotKey } from "@/src/lib/cotizaciones";
 import { enviarARevision } from "@/src/lib/cotizaciones-flujos";
 import { notaParaRevisor } from "@/src/lib/nota-revision";
 import { accesoAlArmado } from "@/src/lib/cotizador-permisos";
-import { congelarVersion, getArmado } from "@/src/lib/cotizador-db";
+import { ConflictoDePdf, congelarVersion, getArmado } from "@/src/lib/cotizador-db";
 import { generarPdfDefinitivo } from "@/src/lib/cotizador-pdf";
 import { faltantesDelDocumento } from "@/src/lib/cotizador/docs/valores";
 import { FaltaConfiguracionDeDocumentos } from "@/src/lib/documentos-google";
@@ -114,7 +114,7 @@ export async function POST(req: NextRequest, { params }: { params: { key: string
         {
           error: `No se pudo generar el PDF: ${motivo} La cotización sigue en PROCESO; vuelve a intentar.`,
         },
-        { status: err instanceof FaltaConfiguracionDeDocumentos ? 503 : 502 },
+        { status: estatusDelFallo(err) },
       );
     }
 
@@ -141,4 +141,14 @@ export async function POST(req: NextRequest, { params }: { params: { key: string
     console.error("[erp/armado revision POST]", err);
     return NextResponse.json({ error: msg }, { status: 500 });
   }
+}
+
+/**
+ * El código del fallo del PDF. 409 si otra generación de la misma versión
+ * guardó primero: no es un fallo de Google.
+ */
+function estatusDelFallo(err: unknown): number {
+  if (err instanceof ConflictoDePdf) return 409;
+  if (err instanceof FaltaConfiguracionDeDocumentos) return 503;
+  return 502;
 }

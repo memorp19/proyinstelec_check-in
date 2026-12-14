@@ -13,10 +13,16 @@ vi.mock("@/src/lib/cotizador-db", () => ({
   guardarFoto: vi.fn(),
   guardarPdfDefinitivo: vi.fn(),
   tomarFoto: vi.fn(),
+  ConflictoDePdf: class ConflictoDePdf extends Error {
+    constructor() {
+      super("Alguien más generó el PDF de esta versión al mismo tiempo y se quedó el suyo.");
+      this.name = "ConflictoDePdf";
+    }
+  },
 }));
 vi.mock("@/src/lib/cotizador/docs/generar", () => ({ generarDocumento: vi.fn() }));
 vi.mock("@/src/lib/documentos-google", () => ({
-  documentosDeGoogle: vi.fn(() => ({})),
+  documentosDeGoogle: vi.fn(() => drive),
   plantillaDeCotizacion: vi.fn(() => "plantilla-de-prueba"),
 }));
 vi.mock("@/src/lib/drive-erp", () => ({
@@ -25,6 +31,7 @@ vi.mock("@/src/lib/drive-erp", () => ({
 }));
 
 import {
+  ConflictoDePdf,
   getArmado,
   guardarFoto,
   guardarPdfDefinitivo,
@@ -41,6 +48,17 @@ import {
 } from "@/src/lib/cotizador-pdf";
 
 const V = { numero: 454, anio: 2026, version: 0 };
+
+/** Lo que se mandó a la papelera, en orden. `vi.hoisted`: lo usa un mock. */
+const drive = vi.hoisted(() => {
+  const papelera: string[] = [];
+  return {
+    papelera,
+    moverAPapelera: vi.fn(async (id: string) => {
+      papelera.push(id);
+    }),
+  };
+});
 
 const partida = { id: "P1", orden: 1, titulo: "Una", conceptos: [] };
 
@@ -60,6 +78,7 @@ const completo = {
   resultado: { total: 999_999, moneda: "MXN" },
   docDriveId: "doc-borrador",
   pdfDriveId: "pdf-borrador",
+  actualizadoEn: "2026-11-20T10:00:00.000Z",
 };
 
 const FOTO = {
@@ -83,6 +102,9 @@ const generado = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  drive.papelera.length = 0;
+  // clearAllMocks no quita implementaciones: las de una prueba no pasan a la otra.
+  vi.mocked(guardarPdfDefinitivo).mockResolvedValue(undefined);
   vi.mocked(getArmado).mockResolvedValue(completo as never);
   vi.mocked(leerCongelado).mockResolvedValue(congelado as never);
   vi.mocked(ensureCarpetaCotizacion).mockResolvedValue({ folderId: "carpeta", folderUrl: "url-carpeta" } as never);
@@ -105,19 +127,64 @@ describe("generarPdfDefinitivo", () => {
     expect(datos.calculo).toEqual({ total: 1000, moneda: "MXN" });
   });
 
-  // Si algo falla a medio camino, el documento que había sigue ahí.
-  it("aparta el anterior (el borrador) después de tener el nuevo", async () => {
+  // generarDocumento apartaría los anteriores antes de subir y de guardar.
+  it("no le pasa los anteriores a generarDocumento", async () => {
     await generarPdfDefinitivo(V);
 
     const [, entorno] = vi.mocked(generarDocumento).mock.calls[0];
-    expect(entorno.anteriores).toEqual(["doc-borrador", "pdf-borrador"]);
+    expect(entorno.anteriores).toBeUndefined();
   });
 
-  it("lo guarda como el definitivo, con la fecha si el documento la acaba de fijar", async () => {
+  it("manda a la papelera el anterior (el borrador) solo después de guardar el nuevo", async () => {
+    await generarPdfDefinitivo(V);
+
+    expect(drive.papelera).toEqual(["doc-borrador", "pdf-borrador"]);
+    const guardado = vi.mocked(guardarPdfDefinitivo).mock.invocationCallOrder[0];
+    const primeraAPapelera = drive.moverAPapelera.mock.invocationCallOrder[0];
+    expect(guardado).toBeLessThan(primeraAPapelera);
+  });
+
+  /**
+   * Un 5xx de Drive en la subida: en REVISION, el PDF anterior es el que el
+   * revisor aprobó. Tiene que seguir vivo y la versión, apuntando a él.
+   */
+  it("si la subida del PDF falla, el anterior sigue vivo y la versión apunta a él", async () => {
+    vi.mocked(subirArchivoErp).mockRejectedValue(new Error("Drive contestó 503"));
+
+    await expect(generarPdfDefinitivo(V)).rejects.toThrow("Drive contestó 503");
+
+    expect(drive.papelera).not.toContain("pdf-borrador");
+    expect(drive.papelera).not.toContain("doc-borrador");
+    // Sin guardar, la versión conserva sus ids: los del anterior.
+    expect(guardarPdfDefinitivo).not.toHaveBeenCalled();
+  });
+
+  // No se sabe si la escritura entró: apapelerar sería peor que dejar de más.
+  it("si el guardado falla por otra cosa, no aparta nada", async () => {
+    vi.mocked(guardarPdfDefinitivo).mockRejectedValue(new Error("Neon contestó 500"));
+
+    await expect(generarPdfDefinitivo(V)).rejects.toThrow("Neon contestó 500");
+    expect(drive.papelera).toEqual([]);
+  });
+
+  it("si apartar el anterior falla, el nuevo ya quedó y solo lo avisa", async () => {
+    drive.moverAPapelera.mockRejectedValueOnce(new Error("Drive contestó 500"));
+
+    const pdf = await generarPdfDefinitivo(V);
+
+    expect(pdf.pdfDriveId).toBe("pdf-definitivo");
+    expect(pdf.avisos).toContain("No se pudo mandar a la papelera el documento anterior.");
+  });
+
+  it("lo guarda como el definitivo, reclamando lo que leyó, con la fecha si la acaba de fijar", async () => {
     const pdf = await generarPdfDefinitivo(V);
 
     expect(guardarPdfDefinitivo).toHaveBeenCalledWith({
-      ...V, docDriveId: "doc-definitivo", pdfDriveId: "pdf-definitivo", fecha: "2026-11-23",
+      ...V,
+      docDriveId: "doc-definitivo",
+      pdfDriveId: "pdf-definitivo",
+      fecha: "2026-11-23",
+      actualizadoEn: "2026-11-20T10:00:00.000Z",
     });
     expect(pdf.pdfUrl).toBe("https://drive.google.com/file/d/pdf-definitivo/view");
   });
@@ -162,6 +229,54 @@ describe("generarPdfDefinitivo", () => {
 
     await expect(generarPdfDefinitivo(V)).rejects.toThrow("Google contestó 500");
     expect(guardarPdfDefinitivo).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * El botón está en la bandeja del revisor y en el envío. Dos generaciones a la
+ * vez leen el mismo armado; solo una puede quedarse, y lo que creó la otra no
+ * puede quedar en Drive sin que nadie apunte a ello.
+ */
+describe("generarPdfDefinitivo · dos a la vez", () => {
+  it("se queda una, la otra recibe el conflicto y nada queda huérfano", async () => {
+    // La fila del armado, con el reclamo de verdad: solo escribe quien trae el
+    // updated_at vigente, y al escribir lo cambia.
+    const fila = { updatedAt: completo.actualizadoEn, docDriveId: "doc-borrador", pdfDriveId: "pdf-borrador" };
+    let tic = 0;
+    vi.mocked(guardarPdfDefinitivo).mockImplementation(async (p) => {
+      await Promise.resolve();
+      if (p.actualizadoEn !== fila.updatedAt) throw new ConflictoDePdf();
+      fila.updatedAt = `2026-11-20T10:00:0${++tic}.000Z`;
+      fila.docDriveId = p.docDriveId;
+      fila.pdfDriveId = p.pdfDriveId;
+    });
+    // Cada generación crea su Doc y sube su PDF.
+    let n = 0;
+    vi.mocked(generarDocumento).mockImplementation(async () => ({ ...generado, docId: `doc-${++n}` }) as never);
+    let m = 0;
+    vi.mocked(subirArchivoErp).mockImplementation(
+      async () => ({ driveFileId: `pdf-${++m}`, webViewLink: `url-${m}` }) as never,
+    );
+
+    const [a, b] = await Promise.allSettled([generarPdfDefinitivo(V), generarPdfDefinitivo(V)]);
+
+    const ganadas = [a, b].filter((r) => r.status === "fulfilled");
+    const perdidas = [a, b].filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    expect(ganadas).toHaveLength(1);
+    expect(perdidas).toHaveLength(1);
+    expect(perdidas[0].reason).toBeInstanceOf(ConflictoDePdf);
+
+    // Cada archivo creado, o es al que apunta la versión, o está en la papelera.
+    const creados = ["doc-1", "doc-2", "pdf-1", "pdf-2"];
+    for (const id of creados) {
+      const apuntado = id === fila.docDriveId || id === fila.pdfDriveId;
+      expect(apuntado || drive.papelera.includes(id), `${id} quedó huérfano`).toBe(true);
+    }
+    // Lo vigente no se fue a la papelera, y lo anterior sí, una sola vez.
+    expect(drive.papelera).not.toContain(fila.docDriveId);
+    expect(drive.papelera).not.toContain(fila.pdfDriveId);
+    expect(drive.papelera.filter((id) => id === "pdf-borrador")).toHaveLength(1);
+    expect(drive.papelera.filter((id) => id === "doc-borrador")).toHaveLength(1);
   });
 });
 

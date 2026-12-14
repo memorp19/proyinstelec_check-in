@@ -3,6 +3,7 @@ import { auth } from "@/src/auth";
 import { exigirPermiso } from "@/src/lib/permisos";
 import { getVersion, parseCotKey } from "@/src/lib/cotizaciones";
 import {
+  ConflictoDePdf,
   generarPdfDefinitivo,
   puedeGenerarPdfDefinitivo,
   SinCongelar,
@@ -52,7 +53,9 @@ export async function POST(req: NextRequest, { params }: { params: { key: string
     return NextResponse.json(pdf);
   } catch (err) {
     const msg = (err as Error).message;
-    if (err instanceof SinCongelar) return NextResponse.json({ error: msg }, { status: 409 });
+    if (err instanceof SinCongelar || err instanceof ConflictoDePdf) {
+      return NextResponse.json({ error: msg }, { status: 409 });
+    }
     if (err instanceof FaltaConfiguracionDeDocumentos) {
       return NextResponse.json({ error: msg }, { status: 503 });
     }

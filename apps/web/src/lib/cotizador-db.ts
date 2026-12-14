@@ -9,7 +9,7 @@
  * guardado usa dos pasos y el primero sirve de candado; está explicado en
  * `guardarArmado`.
  */
-import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, exists, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { getDb } from "../db";
 import {
   catServicios,
@@ -679,13 +679,33 @@ export async function guardarFoto(params: {
   return (await leerCongelado(params))?.foto ?? params.foto;
 }
 
+/** Otra generación del PDF definitivo de la misma versión guardó primero. */
+export class ConflictoDePdf extends Error {
+  constructor() {
+    super(
+      "Alguien más generó el PDF de esta versión al mismo tiempo y se quedó el suyo. " +
+        "Recarga para verlo.",
+    );
+    this.name = "ConflictoDePdf";
+  }
+}
+
 /**
  * Guarda el PDF **definitivo** de una versión: sus ids, la marca de que es el
  * definitivo y, si el documento la acaba de fijar, la fecha.
  *
+ * **Reclama la versión** como `guardarArmado`: `UPDATE … WHERE updated_at =
+ * <lo que se leyó antes de generar> RETURNING`. «Generar PDF» está en la
+ * bandeja del revisor y en el envío; si dos lo generan a la vez, solo uno
+ * escribe y el otro recibe `ConflictoDePdf`, para que mande sus archivos a la
+ * papelera. Sin el reclamo, el último pisaría los ids del primero, y el PDF
+ * del primero quedaría huérfano en Drive, fuera de toda lista de anteriores.
+ *
  * La fecha se escribe en dos lados —el bloque del documento, para que la
  * pantalla la enseñe, y la foto, que es de donde sale el PDF la próxima vez—
- * y por eso va en un `db.batch`, que se aplica entero o no se aplica.
+ * y por eso va en un `db.batch`, que se aplica entero o no se aplica. La foto
+ * solo se toca si el reclamo entró: dentro del lote la segunda sentencia ve
+ * la primera, y un `pdf_drive_id` igual al nuestro solo puede ser obra suya.
  */
 export async function guardarPdfDefinitivo(params: {
   numero: number;
@@ -695,6 +715,8 @@ export async function guardarPdfDefinitivo(params: {
   pdfDriveId: string;
   /** `aaaa-mm-dd`, solo si el documento acaba de fijarla. */
   fecha?: string;
+  /** El `updated_at` del armado que se leyó antes de generar (`getArmado`). */
+  actualizadoEn: string;
 }): Promise<void> {
   const db = getDb();
   const ahora = new Date();
@@ -704,27 +726,46 @@ export async function guardarPdfDefinitivo(params: {
     pdfDefinitivoAt: ahora,
     updatedAt: ahora,
   };
+  const reclamo = and(claveDeArmado(params), eq(cotArmado.updatedAt, new Date(params.actualizadoEn)));
 
   if (!params.fecha) {
-    await db.update(cotArmado).set(ids).where(claveDeArmado(params));
+    const reclamada = await db
+      .update(cotArmado)
+      .set(ids)
+      .where(reclamo)
+      .returning({ updatedAt: cotArmado.updatedAt });
+    if (reclamada.length === 0) throw new ConflictoDePdf();
     return;
   }
 
   // La fecha vive dentro de bloques `jsonb`, así que se mezcla ahí sin
   // releerlos: `jsonb_set` lo hace en la misma sentencia que lo demás.
-  await db.batch([
+  const [reclamada] = await db.batch([
     db
       .update(cotArmado)
       .set({
         ...ids,
         documento: sql`jsonb_set(coalesce(${cotArmado.documento}, '{}'::jsonb), '{fecha}', to_jsonb(${params.fecha}::text), true)`,
       })
-      .where(claveDeArmado(params)),
+      .where(reclamo)
+      .returning({ updatedAt: cotArmado.updatedAt }),
     db
       .update(cotImportes)
       .set({
         foto: sql`jsonb_set(${cotImportes.foto}, '{documento,fecha}', to_jsonb(${params.fecha}::text), true)`,
       })
-      .where(and(claveDeImportes(params), isNotNull(cotImportes.foto))),
+      .where(
+        and(
+          claveDeImportes(params),
+          isNotNull(cotImportes.foto),
+          exists(
+            db
+              .select({ uno: sql`1` })
+              .from(cotArmado)
+              .where(and(claveDeArmado(params), eq(cotArmado.pdfDriveId, params.pdfDriveId))),
+          ),
+        ),
+      ),
   ]);
+  if (reclamada.length === 0) throw new ConflictoDePdf();
 }
