@@ -249,6 +249,16 @@ que `Co0001/150/26/255492` es **una sola** OC con diagonales dentro.
 se adivina: esa OT no se carga, porque cargarla con un estatus inventado la
 dejaría inmovilizable desde la app.
 
+**OT que se cotizan después.** Además de las de versiones ASIGNADA, se carga la
+OT de una versión en PROCESO, DEPENDIENTE, REVISION o ENVIADA si el Control de
+Cotizaciones trae su folio **y no tiene OC**. Es el flujo del Apps Script de dic
+2026: OT directa primero y la cotización al terminar el servicio (335, 336 y
+337). La cotización entra en su estatus, con `folio_ot`, y el reporte lo enumera
+como informativo `ot-se-cotiza-despues`. Con OC y fuera de ASIGNADA no es este
+flujo, sino el error de la 155 (OC ingresada y estatus olvidado): sigue siendo
+el aviso `ot-sin-asignada` y la OT no se carga. La verificación final comprueba
+que cada OT quedó en la base, colgando de su versión.
+
 **Responsables de OT.** Vacíos. No hay fuente: ninguno de los tres Excel los
 trae, y `ot_responsables` estaba vacía también en la carga anterior.
 

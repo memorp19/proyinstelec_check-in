@@ -591,6 +591,57 @@ export function mapearEstatusOT(crudo: string, referencia: string): EstatusOTRes
   };
 }
 
+// ── OT antes que la cotización ────────────────────────────────────────────────
+
+/**
+ * Estatus en los que una cotización puede traer ya su OT sin estar ASIGNADA.
+ *
+ * Es el flujo «se cotiza después» del Apps Script (dic 2026): el trabajo
+ * arranca con una OT directa y la cotización se elabora al terminar, porque el
+ * tabulador sale del servicio. La 335, la 336 y la 337 pasaron de ASIGNADA con
+ * OC «-» a PROCESO sin OC, conservando su OT. Decisión de Eduardo (14 dic): en
+ * el ERP la cotización sigue su flujo con la OT ya puesta, y al llegar la OC
+ * se liga a esa OT.
+ */
+export const ESTATUS_SE_COTIZA_DESPUES = [
+  "PROCESO",
+  "DEPENDIENTE PROVEEDOR",
+  "DEPENDIENTE CLIENTE",
+  "REVISION",
+  "ENVIADA",
+] as const;
+
+export type OrigenOT = "asignada" | "se-cotiza-despues";
+
+/**
+ * ¿Esta versión carga su OT, y por qué?
+ *
+ * - ASIGNADA: como siempre. El folio puede venir de cualquiera de los tres
+ *   controles; lo decide `resolverFolioOT`.
+ * - «Se cotiza después»: solo con el folio escrito en el Control de
+ *   Cotizaciones, **y sin OC**. La OC es lo que separa este flujo del error de
+ *   captura de la 155: con la OC ingresada y el estatus olvidado en ENVIADA, la
+ *   versión debía estar ASIGNADA, y cargarla como «se cotiza después» callaría
+ *   ese error. Ese caso sigue siendo el aviso `ot-sin-asignada`.
+ *
+ * `estatus` es el final: una versión que queda NO ASIGNADA no carga OT.
+ */
+export function origenDeOT(v: {
+  estatus: string;
+  folioOt: string | null;
+  ordenCompra: string | null;
+}): OrigenOT | null {
+  if (v.estatus === "ASIGNADA") return "asignada";
+  if (
+    v.folioOt &&
+    !v.ordenCompra &&
+    (ESTATUS_SE_COTIZA_DESPUES as readonly string[]).includes(v.estatus)
+  ) {
+    return "se-cotiza-despues";
+  }
+  return null;
+}
+
 // ── NO ASIGNADA ───────────────────────────────────────────────────────────────
 
 /**
@@ -964,13 +1015,23 @@ export function revisarCotizacion(
       );
     }
 
-    // La OT nace al aceptar la cotización. Una OT en otro estatus significa que
-    // el trabajo arrancó sin que el estatus lo refleje — salvo que la versión
-    // vaya a quedar descartada, en cuyo caso su OT no se escribe y no hay nada
-    // que avisar.
+    // La OT nace al aceptar la cotización, salvo en «se cotiza después», que se
+    // carga y solo se enumera. Cualquier otra OT fuera de ASIGNADA es un
+    // estatus que no refleja el trabajo — salvo que la versión vaya a quedar
+    // descartada, en cuyo caso su OT no se escribe y no hay nada que avisar.
     if (f.folioOt && f.estatus !== "ASIGNADA" && !descartadas.includes(f.version)) {
       hallazgos.push(
-        aviso("ot-sin-asignada", `${ref} v${f.version}`, `Tiene OT ${f.folioOt} pero está en ${f.estatus}`),
+        origenDeOT(f) === "se-cotiza-despues"
+          ? informativo(
+              "ot-se-cotiza-despues",
+              `${ref} v${f.version}`,
+              `OT ${f.folioOt} abierta antes que la cotización: se carga la OT y la cotización queda en ${f.estatus}, sin OC`,
+            )
+          : aviso(
+              "ot-sin-asignada",
+              `${ref} v${f.version}`,
+              `Tiene OT ${f.folioOt} pero está en ${f.estatus}; la OT no se carga`,
+            ),
       );
     }
 

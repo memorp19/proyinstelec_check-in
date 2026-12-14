@@ -5,7 +5,9 @@ import {
   esFilaCargable,
   leerAjustes,
   esOrdenCompraDoble,
+  ESTATUS_SE_COTIZA_DESPUES,
   leerFilaCotizacion,
+  origenDeOT,
   MAPEO_ESTATUS_OT,
   mapearEstatusOT,
   normalizarRazon,
@@ -451,6 +453,35 @@ describe("revisarCotizacion", () => {
     expect(hs.find((h) => h.tipo === "ot-sin-asignada")!.severidad).toBe("aviso");
   });
 
+  // La 335 del 10 dic: OT directa que regresó a PROCESO para cotizarse después.
+  it("una OT que se cotiza después es informativa, no aviso", () => {
+    const hs = revisarCotizacion(
+      335,
+      2026,
+      [fila({ numero: 335, estatus: "PROCESO", ordenCompra: null, folioOt: "OT335260" })],
+      ESTATUS_COTIZACION,
+    );
+    expect(tipos(hs)).not.toContain("ot-sin-asignada");
+    const h = hs.find((x) => x.tipo === "ot-se-cotiza-despues")!;
+    expect(h.severidad).toBe("informativo");
+    expect(h.mensaje).toContain("OT335260");
+  });
+
+  // La 155: con la OC ingresada y el estatus olvidado. No es «se cotiza
+  // después»; callarlo escondería el error de captura.
+  it("una OT con OC fuera de ASIGNADA sigue siendo aviso y dice que no se carga", () => {
+    const hs = revisarCotizacion(155, 2026, [fila({ numero: 155, estatus: "ENVIADA" })], ESTATUS_COTIZACION);
+    const h = hs.find((x) => x.tipo === "ot-sin-asignada")!;
+    expect(h.severidad).toBe("aviso");
+    expect(h.mensaje).toContain("no se carga");
+    expect(tipos(hs)).not.toContain("ot-se-cotiza-despues");
+  });
+
+  it("una OT en una cotización CANCELADA es aviso aunque no tenga OC", () => {
+    const hs = revisarCotizacion(9, 2026, [fila({ estatus: "CANCELADA", ordenCompra: null })], ESTATUS_COTIZACION);
+    expect(hs.find((x) => x.tipo === "ot-sin-asignada")!.severidad).toBe("aviso");
+  });
+
   it("una ASIGNADA sin orden de compra se reporta", () => {
     const hs = revisarCotizacion(225, 2026, [fila({ ordenCompra: null })], ESTATUS_COTIZACION);
     expect(tipos(hs)).toContain("asignada-sin-oc");
@@ -459,6 +490,42 @@ describe("revisarCotizacion", () => {
   it("un estatus fuera del catálogo bloquea", () => {
     const hs = revisarCotizacion(9, 2026, [fila({ estatus: "FACTURADA" })], ESTATUS_COTIZACION);
     expect(hs.find((h) => h.tipo === "estatus-desconocido")!.severidad).toBe("bloqueante");
+  });
+});
+
+describe("origenDeOT", () => {
+  const v = (estatus: string, folioOt: string | null = "OT335260", ordenCompra: string | null = null) => ({
+    estatus,
+    folioOt,
+    ordenCompra,
+  });
+
+  // Como siempre: el folio de una ASIGNADA puede venir de Proceso o del
+  // Control de OT aunque Cotizaciones no lo traiga.
+  it("una ASIGNADA carga su OT, con o sin folio en Cotizaciones", () => {
+    expect(origenDeOT(v("ASIGNADA"))).toBe("asignada");
+    expect(origenDeOT(v("ASIGNADA", null, "9140"))).toBe("asignada");
+  });
+
+  it("con OT y sin OC, en cualquier estatus abierto, se cotiza después", () => {
+    for (const estatus of ESTATUS_SE_COTIZA_DESPUES) {
+      expect(origenDeOT(v(estatus)), estatus).toBe("se-cotiza-despues");
+    }
+  });
+
+  it("sin folio de OT no hay OT que cargar", () => {
+    expect(origenDeOT(v("PROCESO", null))).toBeNull();
+  });
+
+  // Con OC es el error de la 155, no este flujo.
+  it("con OC y fuera de ASIGNADA no carga la OT", () => {
+    expect(origenDeOT(v("ENVIADA", "OT155260", "4500123"))).toBeNull();
+  });
+
+  // Una versión descartada no recibe OT, igual que antes.
+  it("NO ASIGNADA y CANCELADA no cargan OT", () => {
+    expect(origenDeOT(v("NO ASIGNADA"))).toBeNull();
+    expect(origenDeOT(v("CANCELADA"))).toBeNull();
   });
 });
 
