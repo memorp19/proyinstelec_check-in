@@ -86,14 +86,18 @@ async function main() {
     gerencia: "Dirección",
   });
 
+  // Correo, nombre, iniciales y gerencia de las personas reales van tal como
+  // están en la pestaña Usuarios del ERP viejo: las iniciales son las que el
+  // Control escribe en "elaboró" y el correo es la llave de los responsables
+  // de OT. Si no coinciden, el ERP no reconoce a la persona en lo importado.
   await sembrarUsuario({
     email: "jorge.gutierrez@proyinstelec.mx",
     esSuperAdmin: true,
-    nombre: "Jorge Gutiérrez",
+    nombre: "Jorge Gutiérrez Mejía",
     tipo: "admin",
     rol: "admin",
-    iniciales: "JOGU",
-    gerencia: "Dirección",
+    iniciales: "JGM",
+    gerencia: "Operaciones",
   });
 
   await sembrarUsuario({
@@ -107,12 +111,12 @@ async function main() {
 
   // Colaboradora del área comercial: sin rol admin, con permisos explícitos
   await sembrarUsuario({
-    email: "maria@proyinstelec.mx",
-    nombre: "María Álvarez",
+    email: "maria.alvarez@proyinstelec.mx",
+    nombre: "Maria Nataly Álvarez Arias",
     tipo: "planta",
     rol: "campo",
     iniciales: "MNAA",
-    gerencia: "Administración",
+    gerencia: "Operaciones",
     permisos: [
       "modulo.cotizaciones",
       "modulo.clientes",
@@ -123,12 +127,12 @@ async function main() {
   });
 
   const revisorId = await sembrarUsuario({
-    email: "eduardo@proyinstelec.mx",
-    nombre: "Eduardo Ocampo",
+    email: "eduardo.ocampo@proyinstelec.mx",
+    nombre: "Eduardo Antonio Ocampo López",
     tipo: "planta",
     rol: "campo",
     iniciales: "EAOL",
-    gerencia: "Dirección",
+    gerencia: "Operaciones",
     permisos: [
       "modulo.cotizaciones",
       "modulo.clientes",
