@@ -100,15 +100,6 @@ async function main() {
     gerencia: "Operaciones",
   });
 
-  await sembrarUsuario({
-    email: "admin@proyinstelec.mx",
-    nombre: "Mario Rodríguez",
-    tipo: "admin",
-    rol: "admin",
-    iniciales: "MARO",
-    gerencia: "Administración",
-  });
-
   // Colaboradora del área comercial: sin rol admin, con permisos explícitos
   await sembrarUsuario({
     email: "maria.alvarez@proyinstelec.mx",
@@ -144,15 +135,6 @@ async function main() {
     ],
   });
 
-  const trabajadorId = await sembrarUsuario({
-    email: "carlos@proyinstelec.mx",
-    nombre: "Carlos Reyes",
-    tipo: "planta",
-    rol: "campo",
-    iniciales: "CARE",
-    gerencia: "Operación",
-  });
-
   // ── Empresas y proyectos ────────────────────────────────────────────────────
   const [empresa] = await db
     .insert(empresas)
@@ -173,10 +155,7 @@ async function main() {
 
   await db
     .insert(proyectoUsuarios)
-    .values([
-      { proyectoId: proyecto.id, usuarioId: trabajadorId },
-      { proyectoId: proyecto.id, usuarioId: revisorId },
-    ])
+    .values([{ proyectoId: proyecto.id, usuarioId: revisorId }])
     .onConflictDoNothing();
 
   // ── Invitación de prueba ────────────────────────────────────────────────────
