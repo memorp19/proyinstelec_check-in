@@ -888,10 +888,22 @@ export interface ClienteEscribible {
   createdBy: string;
 }
 
+/**
+ * El alta de una empresa, solo si no hay otra con la misma razón normalizada.
+ *
+ * Antes llevaba `ON CONFLICT DO NOTHING`, que no protegía de nada: el único
+ * índice único es la llave primaria, y el `id` es un UUID recién generado.
+ * `clientes_norm_idx` no es único, así que la guarda va en la sentencia.
+ *
+ * Si se salta, las cotizaciones del mismo lote citan un `cliente_id` que no
+ * existe: la llave foránea revienta y el lote entero revierte. Mejor eso que
+ * un catálogo con la misma empresa dos veces. Igual que en
+ * `importacion-clientes.ts`, no cierra dos cargas simultáneas.
+ */
 export function insertarCliente<T>(sql: ConsultaSql<T>, c: ClienteEscribible): T {
   return sql`INSERT INTO clientes (id, razon_social, razon_normalizada, created_by)
-     VALUES (${c.id}, ${c.razonSocial}, ${c.razonNormalizada}, ${c.createdBy})
-     ON CONFLICT DO NOTHING`;
+     SELECT ${c.id}, ${c.razonSocial}, ${c.razonNormalizada}, ${c.createdBy}
+     WHERE NOT EXISTS (SELECT 1 FROM clientes WHERE razon_normalizada = ${c.razonNormalizada})`;
 }
 
 export interface BitacoraEscribible {

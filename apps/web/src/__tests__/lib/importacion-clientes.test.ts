@@ -1029,7 +1029,7 @@ describe("sentencias con empresas nuevas", () => {
     expect(sentencias[0]).toContain("INSERT INTO clientes");
     expect(sentencias[0]).toContain('"Minera Sur"');
     expect(sentencias[0]).toContain('"ensayo"');
-    // Sin ON CONFLICT: no hay índice único, y fallar en voz alta es lo correcto.
+    // Sin ON CONFLICT: clientes_norm_idx no es único y no tendría contra qué chocar.
     expect(sentencias[0]).not.toContain("ON CONFLICT");
     expect(sentencias[1]).toContain("UPDATE clientes SET direccion");
     expect(sentencias[2]).toContain("INSERT INTO contactos");
@@ -1041,5 +1041,48 @@ describe("sentencias con empresas nuevas", () => {
     insertarCliente(espia, { id: "x", razonSocial: "O'BRIEN; DROP TABLE clientes", razonNormalizada: "obrien", filas: [] }, "importador");
     expect(llamadas[0].partes.join("")).not.toContain("O'BRIEN");
     expect(llamadas[0].valores).toContain("O'BRIEN; DROP TABLE clientes");
+  });
+});
+
+describe("correrlo dos veces no duplica la empresa", () => {
+  const espiar = () => {
+    const llamadas: Array<{ texto: string; valores: unknown[] }> = [];
+    const sql = ((p: TemplateStringsArray, ...v: unknown[]) => {
+      llamadas.push({ texto: p.join("$?"), valores: v });
+    }) as never;
+    return { sql, llamadas };
+  };
+  const NUEVA = { id: "nuevo-1", razonSocial: "Minera Sur S.A. de C.V.", razonNormalizada: "minera sur", filas: [2] };
+
+  it("el alta solo entra si no hay otra con la misma razón normalizada", () => {
+    const { sql, llamadas } = espiar();
+    insertarCliente(sql, NUEVA, "importador");
+    const [{ texto, valores }] = llamadas;
+    // La guarda va en la sentencia, no en un índice: clientes_norm_idx no es único.
+    expect(texto).toMatch(/INSERT INTO clientes[\s\S]*SELECT[\s\S]*WHERE NOT EXISTS/);
+    expect(texto).toMatch(/SELECT 1 FROM clientes WHERE razon_normalizada = \$\?\)$/);
+    // Lo que se inserta y lo que se busca es la misma razón normalizada.
+    expect(valores).toEqual(["nuevo-1", "Minera Sur S.A. de C.V.", "minera sur", "importador", "minera sur"]);
+  });
+
+  it("la segunda corrida lee lo que dejó la primera y ya no propone el alta", () => {
+    const filas = [fila(renglon("Minera Sur S.A. de C.V.", "Ana Ruiz"), 2)];
+    const primera = planearCarga({ filas, clientes: [], crear: true, nuevoId: idsEnOrden() });
+    expect(primera.clientesNuevos).toHaveLength(1);
+
+    // La base después de aplicar la primera: la empresa y su contacto.
+    const [alta] = primera.clientesNuevos;
+    const base = [
+      empresa({
+        id: alta.id,
+        razonSocial: alta.razonSocial,
+        razonNormalizada: alta.razonNormalizada,
+        contactos: [persona({ id: "con-1", nombre: "Ana Ruiz", nombreNormalizado: "ana ruiz" })],
+      }),
+    ];
+    const segunda = planearCarga({ filas, clientes: base, crear: true, nuevoId: idsEnOrden() });
+    expect(segunda.clientesNuevos).toEqual([]);
+    expect(segunda.contactosNuevos).toEqual([]);
+    expect(sentenciasDelPlan(espiar().sql, segunda)).toEqual([]);
   });
 });

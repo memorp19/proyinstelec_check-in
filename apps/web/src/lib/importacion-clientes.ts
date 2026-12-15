@@ -755,13 +755,24 @@ export function planearCarga(params: {
 type ConsultaSql<T> = (plantilla: TemplateStringsArray, ...valores: unknown[]) => T;
 
 /**
- * El alta de una empresa. Sin `ON CONFLICT`, a propósito: `clientes` no tiene
- * índice único, y la protección contra el duplicado es el plan, que vuelve a
- * leer la base en cada corrida y ya encuentra lo que creó la anterior.
+ * El alta de una empresa, solo si no hay otra con la misma razón normalizada.
+ *
+ * `clientes_norm_idx` no es único, así que `ON CONFLICT` no tiene contra qué
+ * chocar: la guarda va en la propia sentencia. El plan ya no propone lo que
+ * creó la corrida anterior, pero esto cubre lo que el plan no ve: alguien que
+ * la dio de alta en el ERP entre la lectura y la escritura.
+ *
+ * Si se salta, la dirección y los contactos del mismo lote citan un `id` que
+ * no existe: la llave foránea revienta y el lote entero revierte. Es a
+ * propósito: fallar en voz alta, nunca colgar contactos de un duplicado.
+ *
+ * No cierra dos cargas simultáneas —para eso haría falta el índice único—; el
+ * importador lo corre una persona, una vez.
  */
 export function insertarCliente<T>(sql: ConsultaSql<T>, c: ClienteNuevo, usuario: string): T {
   return sql`INSERT INTO clientes (id, razon_social, razon_normalizada, created_by)
-     VALUES (${c.id}, ${c.razonSocial}, ${c.razonNormalizada}, ${usuario})`;
+     SELECT ${c.id}, ${c.razonSocial}, ${c.razonNormalizada}, ${usuario}
+     WHERE NOT EXISTS (SELECT 1 FROM clientes WHERE razon_normalizada = ${c.razonNormalizada})`;
 }
 
 export function actualizarDireccion<T>(
