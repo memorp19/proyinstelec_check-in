@@ -24,7 +24,8 @@
  *   --zona=<IANA>      la zona en la que la hoja guardó las horas. Con Google
  *                      sale del archivo; con --archivo, America/Mexico_City
  *   --usuario=<quien>  queda en la bitácora (default: importador)
- *   --reporte=<ruta>   guarda el plan completo en JSON
+ *   --reporte=<ruta>   guarda el plan completo en JSON. Trae clientes y folios
+ *                      reales: ponlo fuera del repositorio
  *
  * Google: con GOOGLE_OAUTH_CLIENTE definida usa el OAuth de desarrollo (`pnpm
  * google:login`); sin ella, la cuenta de servicio, que necesita acceso de
