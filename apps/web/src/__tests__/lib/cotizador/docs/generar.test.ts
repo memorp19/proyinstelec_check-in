@@ -94,7 +94,9 @@ const entorno = (plantilla = plantillaCompleta(), anteriores: string[] = []) => 
       plantillaId: "doc-plantilla",
       carpetaId: "carpeta-450",
       anteriores,
-      hoy: () => new Date(2026, 10, 3),
+      // Un instante, no una fecha local: `new Date(2026, 10, 3)` es medianoche
+      // de quien corre la prueba, y en UTC (Vercel) eso ya es el 2 en México.
+      hoy: () => new Date("2026-11-03T12:00:00Z"),
     },
   };
 };
@@ -443,6 +445,17 @@ describe("generarDocumento", () => {
     const { entorno: e } = entorno();
     const r = await generarDocumento(datos({ documento: documentoVacio() }), e);
     expect(r).toMatchObject({ fecha: "2026-11-03", fechaEsNueva: true });
+  });
+
+  // El borde de c578900: a las 3 de la mañana UTC del 3, en México todavía es
+  // la noche del 2. El documento lleva la fecha de México, no la del servidor.
+  it("la fecha nueva es la de México aunque en UTC ya sea otro día", async () => {
+    const { entorno: e } = entorno();
+    const r = await generarDocumento(datos({ documento: documentoVacio() }), {
+      ...e,
+      hoy: () => new Date("2026-11-03T03:00:00Z"),
+    });
+    expect(r).toMatchObject({ fecha: "2026-11-02", fechaEsNueva: true });
   });
 
   /** Lo anterior se aparta DESPUÉS de tener lo nuevo. */

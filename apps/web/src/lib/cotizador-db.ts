@@ -9,7 +9,7 @@
  * guardado usa dos pasos y el primero sirve de candado; está explicado en
  * `guardarArmado`.
  */
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, exists, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { getDb } from "../db";
 import {
   catServicios,
@@ -34,13 +34,16 @@ import {
   filasDeArmado,
   importeEnLetra,
   montoDeCongelado,
+  fotoDelDocumento,
+  leerFoto,
   type Armado,
   type Desfase,
+  type FotoDelDocumento,
   type ResultadoCotizacion,
   type ServicioCatalogo,
 } from "./cotizador";
 import { getConfigErp } from "./config-erp";
-import { getVersion, type Cotizacion } from "./cotizaciones";
+import { enlaceDelPdfDefinitivo, getVersion, type Cotizacion } from "./cotizaciones";
 import { contactoParaCarta } from "./clientes";
 
 // ── Lectura ───────────────────────────────────────────────────────────────────
@@ -74,6 +77,11 @@ export interface ArmadoCompleto {
    */
   docDriveId: string | null;
   pdfDriveId: string | null;
+  /**
+   * El enlace al PDF definitivo, si la versión tiene uno que valga
+   * (`enlaceDelPdfDefinitivo`). La pantalla lo enseña junto a lo congelado.
+   */
+  pdfDefinitivoUrl: string | null;
   /** El congelado, si esta versión ya pasó a revisión. */
   congelado: { total: string; letra: string; congeladoAt: string } | null;
   /**
@@ -212,6 +220,7 @@ export async function getArmado(
       // Sin encabezado no hay fila donde guardarlos: nunca se generó nada.
       docDriveId: null,
       pdfDriveId: null,
+      pdfDefinitivoUrl: null,
       congelado: null,
       actualizadoEn: null,
     };
@@ -318,6 +327,11 @@ export async function getArmado(
     resultado,
     docDriveId: encabezado.docDriveId ?? null,
     pdfDriveId: encabezado.pdfDriveId ?? null,
+    pdfDefinitivoUrl: enlaceDelPdfDefinitivo({
+      estatus: cotizacion.estatus,
+      pdfDriveId: encabezado.pdfDriveId ?? null,
+      pdfDefinitivoAt: encabezado.pdfDefinitivoAt ?? null,
+    }),
     desfases: detectarDesfases(lineas, catalogo),
     avisos,
     llenadoAutomatico: llenados,
@@ -420,11 +434,33 @@ export async function guardarArmado(params: {
 }
 
 /**
- * Congela los importes de una versión.
+ * La foto de lo que imprime el documento, tomada ahora (`FotoDelDocumento`).
+ *
+ * El bloque del documento va ya completado con el machote —es lo que se
+ * imprime—, y las direcciones se leen del catálogo en este momento, como las
+ * lee «Ver cotización».
+ */
+export async function tomarFoto(completo: ArmadoCompleto): Promise<FotoDelDocumento> {
+  const { empresa, contacto } = await contactoParaCarta({
+    razonSocial: completo.cotizacion.cliente,
+    dirigidaA: completo.cotizacion.dirigida_a,
+  });
+  return fotoDelDocumento({
+    cotizacion: completo.cotizacion,
+    documento: completo.armado.documento,
+    direccionContacto: contacto?.direccion,
+    direccionCliente: empresa?.direccion,
+  });
+}
+
+/**
+ * Congela los importes de una versión, y la foto de lo que se imprime.
  *
  * Se calcula con el motor, se guarda el resultado completo y se copia el total
  * a la cotización diciendo que vino del cotizador. A partir de aquí la versión
- * no se edita: para cambiar algo se hace una versión nueva.
+ * no se edita: para cambiar algo se hace una versión nueva. El encabezado de
+ * la cotización sí se puede editar, y por eso va en la foto: el PDF sale de
+ * ella, no de lo vivo.
  */
 export async function congelarVersion(params: {
   numero: number;
@@ -434,6 +470,7 @@ export async function congelarVersion(params: {
 }): Promise<{ resultado: ResultadoCotizacion; letra: string; avisos: string[] }> {
   const completo = await getArmado(params.numero, params.anio, params.version);
   if (!completo) throw new Error("No existe esa versión de la cotización");
+  const foto = await tomarFoto(completo);
 
   const config = await getConfigErp();
   const entrada = entradaDeArmado(completo.armado, config.cotizador.BASE_NODOS_ESTUDIO);
@@ -464,6 +501,7 @@ export async function congelarVersion(params: {
       iva: String(c.iva),
       total: String(c.total),
       letra: c.letra,
+      foto,
     })
     .onConflictDoUpdate({
       target: [cotImportes.numero, cotImportes.anio, cotImportes.version],
@@ -477,6 +515,7 @@ export async function congelarVersion(params: {
         iva: String(c.iva),
         total: String(c.total),
         letra: c.letra,
+        foto,
       },
     });
 
@@ -554,15 +593,15 @@ export async function actualizarPrecios(params: {
 // ── Los ids del documento generado ────────────────────────────────────────────
 
 /**
- * Guarda dónde quedaron el Doc y el PDF de una versión.
+ * Guarda dónde quedaron el Doc y el PDF de un **borrador** («Ver cotización»).
  *
  * Una sola sentencia, como todo lo que escribe aquí: el driver HTTP de Neon
- * no tiene transacciones interactivas, y las tres columnas tienen que moverse
+ * no tiene transacciones interactivas, y las columnas tienen que moverse
  * juntas o no moverse.
  *
- * `fecha` solo se manda la **primera vez**, cuando el documento la fijó. Si se
- * reescribiera en cada regeneración, una cotización rehecha una semana después
- * cambiaría la fecha que el cliente ya tiene impresa.
+ * Un borrador **no fija la fecha** y **deja de ser definitivo** lo que hubiera:
+ * el PDF que se envía al cliente es solo el que sale de lo congelado
+ * (`guardarPdfDefinitivo`).
  */
 export async function guardarIdsDeDocumento(params: {
   numero: number;
@@ -570,33 +609,163 @@ export async function guardarIdsDeDocumento(params: {
   version: number;
   docDriveId: string;
   pdfDriveId: string;
-  /** `aaaa-mm-dd`, solo si el documento acaba de fijarla. */
-  fecha?: string;
 }): Promise<void> {
-  const db = getDb();
-  const clave = and(
-    eq(cotArmado.numero, params.numero),
-    eq(cotArmado.anio, params.anio),
-    eq(cotArmado.version, params.version),
-  );
-
-  if (!params.fecha) {
-    await db
-      .update(cotArmado)
-      .set({ docDriveId: params.docDriveId, pdfDriveId: params.pdfDriveId, updatedAt: new Date() })
-      .where(clave);
-    return;
-  }
-
-  // La fecha vive dentro del bloque `documento`, así que se mezcla ahí sin
-  // releerlo: `jsonb_set` lo hace en la misma sentencia que los dos ids.
-  await db
+  await getDb()
     .update(cotArmado)
     .set({
       docDriveId: params.docDriveId,
       pdfDriveId: params.pdfDriveId,
-      documento: sql`jsonb_set(coalesce(${cotArmado.documento}, '{}'::jsonb), '{fecha}', to_jsonb(${params.fecha}::text), true)`,
+      pdfDefinitivoAt: null,
       updatedAt: new Date(),
     })
-    .where(clave);
+    .where(claveDeArmado(params));
+}
+
+function claveDeArmado(v: { numero: number; anio: number; version: number }) {
+  return and(eq(cotArmado.numero, v.numero), eq(cotArmado.anio, v.anio), eq(cotArmado.version, v.version));
+}
+
+function claveDeImportes(v: { numero: number; anio: number; version: number }) {
+  return and(eq(cotImportes.numero, v.numero), eq(cotImportes.anio, v.anio), eq(cotImportes.version, v.version));
+}
+
+// ── El PDF definitivo: lo congelado ───────────────────────────────────────────
+
+/** Lo congelado de una versión: los importes y la foto de lo que se imprime. */
+export interface Congelado {
+  resultado: ResultadoCotizacion;
+  letra: string;
+  /** `null` si se congeló antes de que existiera la foto. */
+  foto: FotoDelDocumento | null;
+}
+
+/** Lo congelado de una versión, o `null` si nunca pasó a revisión desde el cotizador. */
+export async function leerCongelado(v: {
+  numero: number;
+  anio: number;
+  version: number;
+}): Promise<Congelado | null> {
+  const [fila] = await getDb()
+    .select({ resultado: cotImportes.resultado, letra: cotImportes.letra, foto: cotImportes.foto })
+    .from(cotImportes)
+    .where(claveDeImportes(v))
+    .limit(1);
+  if (!fila) return null;
+  return {
+    resultado: fila.resultado as ResultadoCotizacion,
+    letra: fila.letra,
+    foto: leerFoto(fila.foto),
+  };
+}
+
+/**
+ * Guarda la foto de una versión que se congeló antes de que existiera.
+ *
+ * Solo si sigue sin foto (`WHERE foto IS NULL`): si dos personas generan el
+ * PDF a la vez, la primera foto es la que se queda. Devuelve la que quedó.
+ */
+export async function guardarFoto(params: {
+  numero: number;
+  anio: number;
+  version: number;
+  foto: FotoDelDocumento;
+}): Promise<FotoDelDocumento> {
+  const filas = await getDb()
+    .update(cotImportes)
+    .set({ foto: params.foto })
+    .where(and(claveDeImportes(params), isNull(cotImportes.foto)))
+    .returning({ foto: cotImportes.foto });
+  if (filas.length > 0) return params.foto;
+  return (await leerCongelado(params))?.foto ?? params.foto;
+}
+
+/** Otra generación del PDF definitivo de la misma versión guardó primero. */
+export class ConflictoDePdf extends Error {
+  constructor() {
+    super(
+      "Alguien más generó el PDF de esta versión al mismo tiempo y se quedó el suyo. " +
+        "Recarga para verlo.",
+    );
+    this.name = "ConflictoDePdf";
+  }
+}
+
+/**
+ * Guarda el PDF **definitivo** de una versión: sus ids, la marca de que es el
+ * definitivo y, si el documento la acaba de fijar, la fecha.
+ *
+ * **Reclama la versión** como `guardarArmado`: `UPDATE … WHERE updated_at =
+ * <lo que se leyó antes de generar> RETURNING`. «Generar PDF» está en la
+ * bandeja del revisor y en el envío; si dos lo generan a la vez, solo uno
+ * escribe y el otro recibe `ConflictoDePdf`, para que mande sus archivos a la
+ * papelera. Sin el reclamo, el último pisaría los ids del primero, y el PDF
+ * del primero quedaría huérfano en Drive, fuera de toda lista de anteriores.
+ *
+ * La fecha se escribe en dos lados —el bloque del documento, para que la
+ * pantalla la enseñe, y la foto, que es de donde sale el PDF la próxima vez—
+ * y por eso va en un `db.batch`, que se aplica entero o no se aplica. La foto
+ * solo se toca si el reclamo entró: dentro del lote la segunda sentencia ve
+ * la primera, y un `pdf_drive_id` igual al nuestro solo puede ser obra suya.
+ */
+export async function guardarPdfDefinitivo(params: {
+  numero: number;
+  anio: number;
+  version: number;
+  docDriveId: string;
+  pdfDriveId: string;
+  /** `aaaa-mm-dd`, solo si el documento acaba de fijarla. */
+  fecha?: string;
+  /** El `updated_at` del armado que se leyó antes de generar (`getArmado`). */
+  actualizadoEn: string;
+}): Promise<void> {
+  const db = getDb();
+  const ahora = new Date();
+  const ids = {
+    docDriveId: params.docDriveId,
+    pdfDriveId: params.pdfDriveId,
+    pdfDefinitivoAt: ahora,
+    updatedAt: ahora,
+  };
+  const reclamo = and(claveDeArmado(params), eq(cotArmado.updatedAt, new Date(params.actualizadoEn)));
+
+  if (!params.fecha) {
+    const reclamada = await db
+      .update(cotArmado)
+      .set(ids)
+      .where(reclamo)
+      .returning({ updatedAt: cotArmado.updatedAt });
+    if (reclamada.length === 0) throw new ConflictoDePdf();
+    return;
+  }
+
+  // La fecha vive dentro de bloques `jsonb`, así que se mezcla ahí sin
+  // releerlos: `jsonb_set` lo hace en la misma sentencia que lo demás.
+  const [reclamada] = await db.batch([
+    db
+      .update(cotArmado)
+      .set({
+        ...ids,
+        documento: sql`jsonb_set(coalesce(${cotArmado.documento}, '{}'::jsonb), '{fecha}', to_jsonb(${params.fecha}::text), true)`,
+      })
+      .where(reclamo)
+      .returning({ updatedAt: cotArmado.updatedAt }),
+    db
+      .update(cotImportes)
+      .set({
+        foto: sql`jsonb_set(${cotImportes.foto}, '{documento,fecha}', to_jsonb(${params.fecha}::text), true)`,
+      })
+      .where(
+        and(
+          claveDeImportes(params),
+          isNotNull(cotImportes.foto),
+          exists(
+            db
+              .select({ uno: sql`1` })
+              .from(cotArmado)
+              .where(and(claveDeArmado(params), eq(cotArmado.pdfDriveId, params.pdfDriveId))),
+          ),
+        ),
+      ),
+  ]);
+  if (reclamada.length === 0) throw new ConflictoDePdf();
 }
