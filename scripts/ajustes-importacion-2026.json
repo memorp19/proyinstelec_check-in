@@ -11,7 +11,12 @@
     "Campos: cotizacion, anio, version identifican la fila. estatus, ordenCompra",
     "y folioOt son los que se cambian (solo los presentes). equivalenciaOt dice",
     "con qué folio aparece esa OT en el Control de Proceso y el Control de OT,",
-    "para la validación cruzada y para tomar su estatus."
+    "para la validación cruzada y para tomar su estatus.",
+    "",
+    "EXCEPCIÓN TEMPORAL: fechaSolicitud (AAAA-MM-DD) sí es un dato que falta en",
+    "el Control. Es un puente para que el ensayo no se detenga mientras se",
+    "captura allá: solo llena una fecha vacía y nunca pisa la del Control. Cuando",
+    "el Control la traiga, el reporte avisa que la entrada sobra y se quita."
   ],
   "ajustes": [
     {
@@ -47,6 +52,20 @@
       "folioOt": "OT178262",
       "equivalenciaOt": "OT178261",
       "motivo": "El cliente trabaja con la v2; los controles conservan el folio de la v1 y el reporte PREPOP-OT178261 ya emitido. La v0 y la v1 quedan NO ASIGNADA por la regla normal, así que la OT solo cuelga de la v2."
+    },
+    {
+      "cotizacion": 307,
+      "anio": 2026,
+      "version": 0,
+      "fechaSolicitud": "2026-11-18",
+      "motivo": "PUENTE: la fecha falta en el Control (columna L vacía desde que aparece el renglón en el historial de Drive) y hay que capturarla allá antes del corte. Evidencia del alta el 18 nov 2026: carpeta «307 - 2026» creada a las 10:24 y ACT-0247 del Weekly creada el 18/11/2026 a las 10:24:30."
+    },
+    {
+      "cotizacion": 308,
+      "anio": 2026,
+      "version": 0,
+      "fechaSolicitud": "2026-11-18",
+      "motivo": "PUENTE: la fecha falta en el Control (columna L vacía desde que aparece el renglón en el historial de Drive) y hay que capturarla allá antes del corte. Evidencia del alta el 18 nov 2026: carpeta «308 - 2026» creada a las 10:31 y ACT-0248 del Weekly creada el 18/11/2026 a las 10:31:46."
     }
   ]
 }

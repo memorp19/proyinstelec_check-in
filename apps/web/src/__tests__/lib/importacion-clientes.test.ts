@@ -3,6 +3,7 @@ import {
   actualizarContacto,
   contieneTodas,
   filaDesdeCeldas,
+  insertarCliente,
   limpiarDireccion,
   leerFilaCliente,
   leerFilas,
@@ -912,5 +913,176 @@ describe("sentencias del plan", () => {
   it("un plan vacío no genera nada", () => {
     const plan = planear([], [empresa()]);
     expect(sentenciasDelPlan(sqlFalso, plan)).toEqual([]);
+  });
+});
+
+// ── Crear empresas (`--crear`) y alias ───────────────────────────────────────
+
+describe("crear: la hoja como catálogo de una base vacía", () => {
+  const crear = (filas: FilaClienteExcel[], clientes: ClienteEnErp[] = [], alias: Record<string, string> = {}) =>
+    planearCarga({ filas, clientes, crear: true, alias, nuevoId: idsEnOrden() });
+
+  it("da de alta la empresa una sola vez, con todos sus contactos y su dirección", () => {
+    const plan = crear([
+      fila(renglon("Minera Sur S.A. de C.V.", "Ana Ruiz", "Compras", "", "", "Calle 1, Ciudad"), 2),
+      fila(renglon("MINERA SUR", "Luis Soto", "", "", "", "Calle 1, Ciudad"), 3),
+    ]);
+    expect(plan.clientesNuevos).toEqual([
+      { id: "nuevo-1", razonSocial: "Minera Sur S.A. de C.V.", razonNormalizada: "minera sur", filas: [2, 3] },
+    ]);
+    expect(plan.contactosNuevos.map((c) => [c.nombre, c.clienteId])).toEqual([
+      ["Ana Ruiz", "nuevo-1"],
+      ["Luis Soto", "nuevo-1"],
+    ]);
+    expect(plan.direcciones).toEqual([
+      { id: "nuevo-1", cliente: "Minera Sur S.A. de C.V.", direccion: "Calle 1, Ciudad", deCuantos: 2 },
+    ]);
+    expect(plan.sinCliente).toEqual([]);
+  });
+
+  it("una empresa que ya existe no se vuelve a crear: es lo que hace repetible la carga", () => {
+    const plan = crear([fila(renglon("Aceros del Norte S.A.", "Ana Ruiz"))], [empresa()]);
+    expect(plan.clientesNuevos).toEqual([]);
+    expect(plan.contactosNuevos[0].clienteId).toBe("cli-1");
+  });
+
+  it("los espacios de más no llegan a la razón social", () => {
+    const plan = crear([fila(renglon("Corporativo  Ejemplo,  S.A. de C.V.", "Ana Ruiz"))]);
+    expect(plan.clientesNuevos[0].razonSocial).toBe("Corporativo Ejemplo, S.A. de C.V.");
+  });
+
+  it("sin crear, la misma hoja se reporta y no se crea nada", () => {
+    const plan = planear([fila(renglon("Minera Sur", "Ana Ruiz"))], []);
+    expect(plan.clientesNuevos).toEqual([]);
+    expect(plan.sinCliente).toHaveLength(1);
+    expect(plan.contactosNuevos).toEqual([]);
+  });
+});
+
+describe("alias: los mismos renombres que en importar:2026", () => {
+  const ALIAS = { "planta norte": "Aceros del Norte S.A. de C.V." };
+
+  it("los contactos de un nombre con alias van a la empresa del alias", () => {
+    const plan = planearCarga({
+      filas: [fila(renglon("PLANTA NORTE", "Ana Ruiz"), 5)],
+      clientes: [empresa()],
+      alias: ALIAS,
+      nuevoId: idsEnOrden(),
+    });
+    expect(plan.contactosNuevos[0]).toMatchObject({ nombre: "Ana Ruiz", clienteId: "cli-1" });
+    expect(plan.porAlias).toEqual([
+      { fila: 5, razonSocial: "PLANTA NORTE", destino: "Aceros del Norte S.A. de C.V." },
+    ]);
+  });
+
+  it("con crear, el alias se crea con el nombre de destino y junta a las dos escrituras", () => {
+    const plan = planearCarga({
+      filas: [
+        fila(renglon("Aceros del Norte S.A. de C.V.", "Luis Soto"), 2),
+        fila(renglon("Planta Norte", "Ana Ruiz"), 3),
+      ],
+      clientes: [],
+      crear: true,
+      alias: ALIAS,
+      nuevoId: idsEnOrden(),
+    });
+    expect(plan.clientesNuevos).toEqual([
+      { id: "nuevo-1", razonSocial: "Aceros del Norte S.A. de C.V.", razonNormalizada: "aceros del norte", filas: [2, 3] },
+    ]);
+    expect(plan.contactosNuevos.map((c) => c.clienteId)).toEqual(["nuevo-1", "nuevo-1"]);
+  });
+
+  it("un alias a una empresa que no existe, sin crear, se reporta con el nombre de destino", () => {
+    const plan = planearCarga({ filas: [fila(renglon("Planta Norte", "Ana Ruiz"))], clientes: [], alias: ALIAS });
+    expect(plan.sinCliente.map((s) => s.razonSocial)).toEqual(["Aceros del Norte S.A. de C.V."]);
+  });
+
+  it("el aviso de posibles duplicados también sigue al alias", () => {
+    const plan = planearCarga({
+      filas: [fila(renglon("Planta Norte", "José Ramírez"), 3)],
+      clientes: [empresa({ contactos: [persona({ id: "con-9", nombre: "José Ramírez López", nombreNormalizado: "jose ramirez lopez" })] })],
+      alias: ALIAS,
+      nuevoId: idsEnOrden(),
+    });
+    // «José Ramírez» no contiene a «José Ramírez López», así que entra como
+    // contacto nuevo; pero uno contiene al otro y el aviso tiene que salir.
+    // Solo sale si ese recorrido también lleva la fila a su empresa por el alias.
+    expect(plan.contactosNuevos.map((c) => c.clienteId)).toEqual(["cli-1"]);
+    expect(plan.posiblesDuplicados).toEqual([
+      { cliente: "Aceros del Norte S.A. de C.V.", nombres: ["José Ramírez López", "José Ramírez"], filas: [3] },
+    ]);
+  });
+});
+
+describe("sentencias con empresas nuevas", () => {
+  const sqlFalso = (p: TemplateStringsArray, ...v: unknown[]) =>
+    p.reduce((acc, parte, i) => acc + parte + (i < v.length ? JSON.stringify(v[i]) : ""), "");
+
+  it("la empresa se inserta antes que su dirección y sus contactos, con quien la carga", () => {
+    const plan = planearCarga({
+      filas: [fila(renglon("Minera Sur", "Ana Ruiz", "", "", "", "Calle 1"))],
+      clientes: [],
+      crear: true,
+      nuevoId: idsEnOrden(),
+    });
+    const sentencias = sentenciasDelPlan(sqlFalso, plan, "ensayo");
+    expect(sentencias[0]).toContain("INSERT INTO clientes");
+    expect(sentencias[0]).toContain('"Minera Sur"');
+    expect(sentencias[0]).toContain('"ensayo"');
+    // Sin ON CONFLICT: clientes_norm_idx no es único y no tendría contra qué chocar.
+    expect(sentencias[0]).not.toContain("ON CONFLICT");
+    expect(sentencias[1]).toContain("UPDATE clientes SET direccion");
+    expect(sentencias[2]).toContain("INSERT INTO contactos");
+  });
+
+  it("parametriza: el nombre no viaja dentro del texto SQL", () => {
+    const llamadas: Array<{ partes: readonly string[]; valores: unknown[] }> = [];
+    const espia = ((p: TemplateStringsArray, ...v: unknown[]) => llamadas.push({ partes: p, valores: v })) as never;
+    insertarCliente(espia, { id: "x", razonSocial: "O'BRIEN; DROP TABLE clientes", razonNormalizada: "obrien", filas: [] }, "importador");
+    expect(llamadas[0].partes.join("")).not.toContain("O'BRIEN");
+    expect(llamadas[0].valores).toContain("O'BRIEN; DROP TABLE clientes");
+  });
+});
+
+describe("correrlo dos veces no duplica la empresa", () => {
+  const espiar = () => {
+    const llamadas: Array<{ texto: string; valores: unknown[] }> = [];
+    const sql = ((p: TemplateStringsArray, ...v: unknown[]) => {
+      llamadas.push({ texto: p.join("$?"), valores: v });
+    }) as never;
+    return { sql, llamadas };
+  };
+  const NUEVA = { id: "nuevo-1", razonSocial: "Minera Sur S.A. de C.V.", razonNormalizada: "minera sur", filas: [2] };
+
+  it("el alta solo entra si no hay otra con la misma razón normalizada", () => {
+    const { sql, llamadas } = espiar();
+    insertarCliente(sql, NUEVA, "importador");
+    const [{ texto, valores }] = llamadas;
+    // La guarda va en la sentencia, no en un índice: clientes_norm_idx no es único.
+    expect(texto).toMatch(/INSERT INTO clientes[\s\S]*SELECT[\s\S]*WHERE NOT EXISTS/);
+    expect(texto).toMatch(/SELECT 1 FROM clientes WHERE razon_normalizada = \$\?\)$/);
+    // Lo que se inserta y lo que se busca es la misma razón normalizada.
+    expect(valores).toEqual(["nuevo-1", "Minera Sur S.A. de C.V.", "minera sur", "importador", "minera sur"]);
+  });
+
+  it("la segunda corrida lee lo que dejó la primera y ya no propone el alta", () => {
+    const filas = [fila(renglon("Minera Sur S.A. de C.V.", "Ana Ruiz"), 2)];
+    const primera = planearCarga({ filas, clientes: [], crear: true, nuevoId: idsEnOrden() });
+    expect(primera.clientesNuevos).toHaveLength(1);
+
+    // La base después de aplicar la primera: la empresa y su contacto.
+    const [alta] = primera.clientesNuevos;
+    const base = [
+      empresa({
+        id: alta.id,
+        razonSocial: alta.razonSocial,
+        razonNormalizada: alta.razonNormalizada,
+        contactos: [persona({ id: "con-1", nombre: "Ana Ruiz", nombreNormalizado: "ana ruiz" })],
+      }),
+    ];
+    const segunda = planearCarga({ filas, clientes: base, crear: true, nuevoId: idsEnOrden() });
+    expect(segunda.clientesNuevos).toEqual([]);
+    expect(segunda.contactosNuevos).toEqual([]);
+    expect(sentenciasDelPlan(espiar().sql, segunda)).toEqual([]);
   });
 });

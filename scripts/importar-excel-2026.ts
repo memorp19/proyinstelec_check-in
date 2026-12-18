@@ -42,6 +42,7 @@ import {
   leerFilaCotizacion,
   mapearEstatusOT,
   normalizarRazon,
+  origenDeOT,
   otRepetidas,
   resolverCliente,
   resolverFolioOT,
@@ -50,8 +51,10 @@ import {
   type AjusteAplicado,
   type FilaCotizacion,
   type Hallazgo,
+  type OrigenOT,
 } from "../apps/web/src/lib/importacion-2026";
 import { ESTATUS_COTIZACION } from "../apps/web/src/lib/cotizaciones";
+import { verificarDestino as verificarDestinoComun } from "./guardas";
 
 config({ path: "apps/web/.env.local" });
 
@@ -100,37 +103,21 @@ const sql = neon(process.env.DATABASE_URL);
 // ── Guardas de destino ────────────────────────────────────────────────────────
 
 /**
- * Escribir exige nombrar el host al que se escribe.
+ * Las guardas comunes (`scripts/guardas.ts`): el host de producción, y para
+ * escribir, `--destino` con el host —y la base, si no es `neondb`—. Este
+ * script borra y recarga un año entero, así que equivocarse de base es lo peor
+ * que le puede pasar.
  *
- * `DATABASE_URL` apunta a lo que tenga el `.env.local` de quien ejecuta, y este
- * script borra y recarga un año entero. Teclear el host es la confirmación de
- * que quien corre esto sabe en qué base está parado.
+ * Además, aquí, el número de clientes nuevos que se esperan.
  */
 function verificarDestino(): void {
-  console.log(`🔌  Base: ${HOST}\n`);
-
-  const produccion = process.env.PRODUCTION_DATABASE_HOST?.trim();
-  if (produccion && HOST === produccion) {
-    console.error(
-      `❌  ${HOST} es el host de producción (PRODUCTION_DATABASE_HOST).\n` +
-        "    Este script borra y recarga un año completo; no se ejecuta aquí.\n" +
-        "    Para cargar producción, hazlo sobre una rama de Neon y promuévela.",
-    );
-    process.exit(1);
-  }
+  verificarDestinoComun(
+    HOST,
+    { aplicar: APLICAR, ensayo: ENSAYO, destino: DESTINO || null, escribe: APLICAR || ENSAYO },
+    "Este script borra y recarga un año completo",
+  );
 
   if (!APLICAR && !ENSAYO) return;
-
-  if (!DESTINO) {
-    console.error(
-      `❌  Para escribir hay que nombrar el destino:\n       --destino=${HOST}`,
-    );
-    process.exit(1);
-  }
-  if (DESTINO !== HOST) {
-    console.error(`❌  --destino=${DESTINO} no es la base conectada (${HOST}). No se escribe nada.`);
-    process.exit(1);
-  }
 
   if (CLIENTES_NUEVOS === null) {
     console.error(
@@ -213,7 +200,7 @@ interface Cargable {
   estatusFinal: string;
   clienteId: string | null;
   altaCliente: string | null;
-  ot: { folio: string; estatus: string; createdAt: string } | null;
+  ot: { folio: string; estatus: string; createdAt: string; origen: OrigenOT } | null;
 }
 
 async function main() {
@@ -304,9 +291,10 @@ async function main() {
 
       const estatusFinal = descarte.descartadas.includes(v.version) ? "NO ASIGNADA" : v.estatus;
 
-      // ── OT: solo las ASIGNADA ────────────────────────────────────────────
+      // ── OT: las ASIGNADA y las que «se cotizan después» ──────────────────
       let ot: Cargable["ot"] = null;
-      if (estatusFinal === "ASIGNADA") {
+      const origen = origenDeOT({ estatus: estatusFinal, folioOt: v.folioOt, ordenCompra: v.ordenCompra });
+      if (origen) {
         const equivalencia = ajustados.equivalencias.get(clave) ?? null;
         const resuelto = resolverFolioOT({
           numero: v.numero,
@@ -349,6 +337,7 @@ async function main() {
               folio: resuelto.folio,
               estatus: estatus.estatus,
               createdAt: fechaDeSerial(serial).toISOString(),
+              origen,
             };
           }
         }
@@ -374,9 +363,10 @@ async function main() {
   imprimirHallazgos("Avisos", avisos);
   imprimirHallazgos("Informativo (no requiere acción)", informativos);
 
+  const otDespues = cargables.filter((c) => c.ot?.origen === "se-cotiza-despues").length;
   console.log(
     `📦  Se cargarían ${cargables.length} versiones de ${porNumero.size} ` +
-      `cotizaciones, ${cargables.filter((c) => c.ot).length} OT y ${altasCliente.size} clientes nuevos,` +
+      `cotizaciones, ${cargables.filter((c) => c.ot).length} OT (${otDespues} de cotizaciones que se cotizan después) y ${altasCliente.size} clientes nuevos,` +
       `
     con ${ajustados.aplicados.length} ajustes de operación aplicados.`,
   );
@@ -392,6 +382,7 @@ async function main() {
       versionesLeidas: filas.length,
       versionesCargables: cargables.length,
       ot: cargables.filter((c) => c.ot).length,
+      otSeCotizaDespues: otDespues,
       clientesNuevos: altasCliente.size,
       cotizaciones: porNumero.size,
       ajustesAplicados: ajustados.aplicados.length,
@@ -672,8 +663,28 @@ async function verificar(cargables: Cargable[]) {
   const sobran = enBase.length - cargables.length;
   if (sobran !== 0) malas.push(`la base tiene ${enBase.length} filas y se cargaron ${cargables.length}`);
 
+  // La OT también: una que se cotiza después vive en ordenes_trabajo aunque su
+  // cotización siga en PROCESO, y es lo primero que se perdería sin avisar si
+  // la regla de carga volviera a ser «solo ASIGNADA».
+  const otEnBase = (await sql`
+    SELECT folio, numero_cotizacion, version FROM ordenes_trabajo WHERE anio = ${ANIO}
+  `) as Array<{ folio: string; numero_cotizacion: number; version: number }>;
+  const otPorFolio = new Map(otEnBase.map((o) => [o.folio, o]));
+  const conOT = cargables.filter((c) => c.ot);
+  for (const c of conOT) {
+    const o = otPorFolio.get(c.ot!.folio);
+    const v = c.cotizacion;
+    if (!o) malas.push(`${c.ot!.folio}: la OT no quedó en la base`);
+    else if (o.numero_cotizacion !== v.numero || o.version !== v.version) {
+      malas.push(`${c.ot!.folio}: cuelga de ${o.numero_cotizacion} v${o.version} y no de ${v.numero} v${v.version}`);
+    }
+  }
+  if (otEnBase.length !== conOT.length) {
+    malas.push(`la base tiene ${otEnBase.length} OT y se cargaron ${conOT.length}`);
+  }
+
   if (malas.length === 0) {
-    console.log(`✅  Las ${cargables.length} versiones coinciden con el Excel.\n`);
+    console.log(`✅  Las ${cargables.length} versiones y las ${conOT.length} OT coinciden con el Excel.\n`);
     return;
   }
   console.error(`❌  ${malas.length} diferencias tras la carga:`);

@@ -68,7 +68,19 @@ describe("las escrituras parametrizan, nunca interpolan", () => {
     const [c] = llamadas;
     expect(c.interpolada).toBe(false);
     noViajaEnElTexto(c.texto);
-    expect(c.valores).toEqual(["id-1", VENENOS.espacios, VENENOS.apostrofo, "importador"]);
+    // La razón normalizada va dos veces: la que se inserta y la que se busca.
+    expect(c.valores).toEqual(["id-1", VENENOS.espacios, VENENOS.apostrofo, "importador", VENENOS.apostrofo]);
+  });
+
+  it("insertarCliente no duplica: solo entra si no hay otra con la misma razón normalizada", () => {
+    const { sql, llamadas } = espia();
+    insertarCliente(sql, { id: "id-1", razonSocial: "Minera Sur", razonNormalizada: "minera sur", createdBy: "importador" });
+
+    const [c] = llamadas;
+    expect(c.texto).toMatch(/WHERE NOT EXISTS \(SELECT 1 FROM clientes WHERE razon_normalizada = \$\?\)$/);
+    // El ON CONFLICT de antes solo chocaba con la llave primaria, un UUID nuevo:
+    // nunca se disparaba.
+    expect(c.texto).not.toContain("ON CONFLICT");
   });
 
   it("insertarCotizacion manda cliente, título y OC como parámetros", () => {

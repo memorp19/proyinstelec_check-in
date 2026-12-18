@@ -5,7 +5,9 @@ import {
   esFilaCargable,
   leerAjustes,
   esOrdenCompraDoble,
+  ESTATUS_SE_COTIZA_DESPUES,
   leerFilaCotizacion,
+  origenDeOT,
   MAPEO_ESTATUS_OT,
   mapearEstatusOT,
   normalizarRazon,
@@ -14,6 +16,7 @@ import {
   resolverCliente,
   resolverFolioOT,
   revisarCotizacion,
+  serialDeDia,
   versionesNoAsignadas,
   type Ajuste,
   type FilaCotizacion,
@@ -450,6 +453,35 @@ describe("revisarCotizacion", () => {
     expect(hs.find((h) => h.tipo === "ot-sin-asignada")!.severidad).toBe("aviso");
   });
 
+  // La 335 del 10 dic: OT directa que regresó a PROCESO para cotizarse después.
+  it("una OT que se cotiza después es informativa, no aviso", () => {
+    const hs = revisarCotizacion(
+      335,
+      2026,
+      [fila({ numero: 335, estatus: "PROCESO", ordenCompra: null, folioOt: "OT335260" })],
+      ESTATUS_COTIZACION,
+    );
+    expect(tipos(hs)).not.toContain("ot-sin-asignada");
+    const h = hs.find((x) => x.tipo === "ot-se-cotiza-despues")!;
+    expect(h.severidad).toBe("informativo");
+    expect(h.mensaje).toContain("OT335260");
+  });
+
+  // La 155: con la OC ingresada y el estatus olvidado. No es «se cotiza
+  // después»; callarlo escondería el error de captura.
+  it("una OT con OC fuera de ASIGNADA sigue siendo aviso y dice que no se carga", () => {
+    const hs = revisarCotizacion(155, 2026, [fila({ numero: 155, estatus: "ENVIADA" })], ESTATUS_COTIZACION);
+    const h = hs.find((x) => x.tipo === "ot-sin-asignada")!;
+    expect(h.severidad).toBe("aviso");
+    expect(h.mensaje).toContain("no se carga");
+    expect(tipos(hs)).not.toContain("ot-se-cotiza-despues");
+  });
+
+  it("una OT en una cotización CANCELADA es aviso aunque no tenga OC", () => {
+    const hs = revisarCotizacion(9, 2026, [fila({ estatus: "CANCELADA", ordenCompra: null })], ESTATUS_COTIZACION);
+    expect(hs.find((x) => x.tipo === "ot-sin-asignada")!.severidad).toBe("aviso");
+  });
+
   it("una ASIGNADA sin orden de compra se reporta", () => {
     const hs = revisarCotizacion(225, 2026, [fila({ ordenCompra: null })], ESTATUS_COTIZACION);
     expect(tipos(hs)).toContain("asignada-sin-oc");
@@ -458,6 +490,42 @@ describe("revisarCotizacion", () => {
   it("un estatus fuera del catálogo bloquea", () => {
     const hs = revisarCotizacion(9, 2026, [fila({ estatus: "FACTURADA" })], ESTATUS_COTIZACION);
     expect(hs.find((h) => h.tipo === "estatus-desconocido")!.severidad).toBe("bloqueante");
+  });
+});
+
+describe("origenDeOT", () => {
+  const v = (estatus: string, folioOt: string | null = "OT335260", ordenCompra: string | null = null) => ({
+    estatus,
+    folioOt,
+    ordenCompra,
+  });
+
+  // Como siempre: el folio de una ASIGNADA puede venir de Proceso o del
+  // Control de OT aunque Cotizaciones no lo traiga.
+  it("una ASIGNADA carga su OT, con o sin folio en Cotizaciones", () => {
+    expect(origenDeOT(v("ASIGNADA"))).toBe("asignada");
+    expect(origenDeOT(v("ASIGNADA", null, "9140"))).toBe("asignada");
+  });
+
+  it("con OT y sin OC, en cualquier estatus abierto, se cotiza después", () => {
+    for (const estatus of ESTATUS_SE_COTIZA_DESPUES) {
+      expect(origenDeOT(v(estatus)), estatus).toBe("se-cotiza-despues");
+    }
+  });
+
+  it("sin folio de OT no hay OT que cargar", () => {
+    expect(origenDeOT(v("PROCESO", null))).toBeNull();
+  });
+
+  // Con OC es el error de la 155, no este flujo.
+  it("con OC y fuera de ASIGNADA no carga la OT", () => {
+    expect(origenDeOT(v("ENVIADA", "OT155260", "4500123"))).toBeNull();
+  });
+
+  // Una versión descartada no recibe OT, igual que antes.
+  it("NO ASIGNADA y CANCELADA no cargan OT", () => {
+    expect(origenDeOT(v("NO ASIGNADA"))).toBeNull();
+    expect(origenDeOT(v("CANCELADA"))).toBeNull();
   });
 });
 
@@ -547,6 +615,41 @@ describe("leerAjustes", () => {
   it("un archivo sin arreglo de ajustes bloquea", () => {
     expect(leerAjustes({}).hallazgos[0].tipo).toBe("ajustes-ilegibles");
     expect(leerAjustes(null).hallazgos[0].tipo).toBe("ajustes-ilegibles");
+  });
+
+  // El caso de la 307 y la 308 v0: solo la fecha, sin tocar el estatus.
+  it("acepta un ajuste que solo trae fecha de solicitud", () => {
+    const r = leerAjustes({
+      ajustes: [{ cotizacion: 307, anio: 2026, version: 0, fechaSolicitud: "2026-11-18", motivo: "Carpeta y ACT del 18 nov." }],
+    });
+    expect(r.hallazgos).toEqual([]);
+    expect(r.ajustes[0].fechaSolicitud).toBe("2026-11-18");
+  });
+
+  // Una fecha mal escrita que pasara en silencio cargaría otro día, o ninguno.
+  it("bloquea una fecha de solicitud que no es AAAA-MM-DD real y en rango", () => {
+    for (const fechaSolicitud of ["18/11/2026", "2026-11-31", "2026-02-29", "2019-11-18", "2026-1-8", 46344, null, ""]) {
+      const r = leerAjustes({ ajustes: [{ ...bueno, fechaSolicitud }] });
+      expect(r.ajustes, String(fechaSolicitud)).toEqual([]);
+      expect(r.hallazgos[0].tipo).toBe("ajuste-invalido");
+      expect(r.hallazgos[0].severidad).toBe("bloqueante");
+      expect(r.hallazgos[0].mensaje).toContain("fechaSolicitud");
+    }
+  });
+});
+
+describe("serialDeDia", () => {
+  it("da el serial de Excel del día", () => {
+    expect(serialDeDia("2026-11-18")).toBe(46344);
+    expect(serialDeDia("2023-01-01")).toBe(44927);
+    expect(serialDeDia("2030-12-31")).toBe(47848);
+    expect(serialDeDia("2028-02-29")).toBe(46812);
+  });
+
+  it("rechaza lo que no es una fecha real o cae fuera del rango", () => {
+    for (const x of ["2026-02-30", "2026-13-01", "2022-12-31", "2031-01-01", "2026-11-18T10:00", "hoy"]) {
+      expect(serialDeDia(x), x).toBeNull();
+    }
   });
 });
 
@@ -677,6 +780,71 @@ describe("aplicarAjustes", () => {
     expect(r.aplicados).toEqual([]);
     expect(r.hallazgos).toEqual([]);
     expect(r.equivalencias.size).toBe(0);
+  });
+
+  describe("fecha de solicitud", () => {
+    const sinFecha = () =>
+      fila({ numero: 307, estatus: "PROCESO", fechaSolicitud: null, fechaSolicitudCruda: "" });
+    const deFecha = (p: Partial<Ajuste> = {}) =>
+      ajuste({ cotizacion: 307, estatus: undefined, fechaSolicitud: "2026-11-18", ...p });
+
+    it("llena la fecha vacía con el serial del día y lo reporta", () => {
+      const f = sinFecha();
+      const r = aplicarAjustes([f], [deFecha()]);
+
+      expect(f.fechaSolicitud).toBe(46344);
+      expect(f.estatus).toBe("PROCESO");
+      expect(r.aplicados[0].cambios).toEqual(["fecha de solicitud (vacía) → 2026-11-18"]);
+      expect(r.hallazgos).toEqual([]);
+    });
+
+    it("también cubre una fecha capturada como texto, y dice cuál era", () => {
+      const f = fila({ numero: 307, fechaSolicitud: null, fechaSolicitudCruda: "18 nov" });
+      const r = aplicarAjustes([f], [deFecha()]);
+      expect(f.fechaSolicitud).toBe(46344);
+      expect(r.aplicados[0].cambios).toEqual(['fecha de solicitud "18 nov" → 2026-11-18']);
+    });
+
+    // Cuando Eduardo la capture en el Control, la entrada sobra: avisa y no
+    // cuenta la hora que trae la celda.
+    it("si el Control ya trae ese día, la entrada sobra", () => {
+      const f = fila({ numero: 307, fechaSolicitud: 46344.52, fechaSolicitudCruda: "46344.52" });
+      const r = aplicarAjustes([f], [deFecha()]);
+
+      expect(f.fechaSolicitud).toBe(46344.52);
+      expect(r.aplicados).toEqual([]);
+      expect(r.hallazgos.map((h) => h.tipo)).toEqual(["ajuste-innecesario"]);
+    });
+
+    // La fecha va en el Control; pisarla escondería la discrepancia.
+    it("nunca pisa otra fecha del Control: manda el Control y avisa", () => {
+      const f = fila({ numero: 307, fechaSolicitud: 46343.5, fechaSolicitudCruda: "46343.5" });
+      const r = aplicarAjustes([f], [deFecha()]);
+
+      expect(f.fechaSolicitud).toBe(46343.5);
+      expect(r.aplicados).toEqual([]);
+      expect(r.hallazgos).toHaveLength(1);
+      expect(r.hallazgos[0]).toMatchObject({ tipo: "ajuste-fecha-distinta", severidad: "aviso", referencia: "307-2026 v0" });
+      expect(r.hallazgos[0].mensaje).toContain("2026-11-17");
+      expect(r.hallazgos[0].mensaje).toContain("2026-11-18");
+    });
+
+    it("con otro cambio en la misma entrada, ese sí se aplica", () => {
+      const f = fila({ numero: 307, fechaSolicitud: 46343.5, fechaSolicitudCruda: "46343.5" });
+      const r = aplicarAjustes([f], [deFecha({ estatus: "ASIGNADA" })]);
+
+      expect(f.estatus).toBe("ASIGNADA");
+      expect(r.aplicados[0].cambios).toEqual(["estatus ENVIADA → ASIGNADA"]);
+      expect(r.hallazgos.map((h) => h.tipo)).toEqual(["ajuste-fecha-distinta"]);
+    });
+
+    it("una fecha ilegible que no pasó por leerAjustes bloquea", () => {
+      const f = sinFecha();
+      const r = aplicarAjustes([f], [deFecha({ fechaSolicitud: "2026-02-30" })]);
+
+      expect(f.fechaSolicitud).toBeNull();
+      expect(r.hallazgos.map((h) => [h.tipo, h.severidad])).toEqual([["ajuste-invalido", "bloqueante"]]);
+    });
   });
 });
 
