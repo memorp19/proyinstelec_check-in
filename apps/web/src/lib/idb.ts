@@ -19,6 +19,11 @@ export interface SyncQueueItem {
    * cuyo cierre) no se pudo registrar. Se queda con él, y se quita con él.
    */
   dependeDe?: string;
+  /**
+   * Cuándo se vuelve a intentar (ISO), tras una respuesta del servidor que
+   * pidió esperar. Sin él, va en la siguiente pasada.
+   */
+  proximoIntento?: string;
 }
 
 interface ProyinstelecDB extends DBSchema {
@@ -76,7 +81,7 @@ export async function getAllItems(): Promise<SyncQueueItem[]> {
 
 export async function updateItem(
   id: string,
-  patch: Partial<Pick<SyncQueueItem, "status" | "attempts" | "error" | "payload" | "dependeDe">>,
+  patch: Partial<Pick<SyncQueueItem, "status" | "attempts" | "error" | "payload" | "dependeDe" | "proximoIntento">>,
 ): Promise<void> {
   const db = await getDB();
   const item = await db.get("sync-queue", id);

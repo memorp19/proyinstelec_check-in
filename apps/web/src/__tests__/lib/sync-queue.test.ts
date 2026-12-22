@@ -10,11 +10,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { _cerrarDB, _resetDB, getAllItems } from "@/src/lib/idb";
 import {
+  ESPERA_INICIAL_MS,
+  ESPERA_MAXIMA_MS,
   EVENTO_COLA,
   EVENTO_JORNADA,
   cerrarErrorDeCola,
   contarCola,
   erroresDeCola,
+  esperaTras,
+  porQueNoSube,
   encolarFoto,
   enqueue,
   esJornadaEnCola,
@@ -121,6 +125,14 @@ beforeEach(async () => {
   await _resetDB();
   srv = servidorFalso();
 });
+afterEach(() => vi.useRealTimers());
+
+/** Adelanta el reloj. Solo `Date`: el IndexedDB falso sigue con sus timers. */
+function adelantar(ms: number) {
+  const ahora = Date.now();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(ahora + ms);
+}
 afterEach(() => vi.unstubAllGlobals());
 
 /** Un día entero sin señal: check-in, su foto, check-out y su foto, todo a la cola. */
@@ -444,6 +456,94 @@ describe("procesarCola", () => {
     });
   });
 
+  // Antes una sesión vencida repetía el 401 cada minuto, para siempre.
+  describe("lo que el servidor pide reintentar espera cada vez más", () => {
+    const sesionVencida = () =>
+      srv.estado.forzar.set("POST /api/jornada", () => json({ error: "No autorizado" }, 401));
+    const checkinEnCola = async () => {
+      srv.estado.sinRed = true;
+      const { jornadaId } = await registrarCheckin(CHECKIN, srv.enviar);
+      srv.estado.sinRed = false;
+      return jornadaId;
+    };
+    const intentos = () => srv.llamadas.filter((l) => l.url === "/api/jornada").length;
+
+    it("la espera se dobla en cada intento y no pasa de 30 minutos", () => {
+      expect([1, 2, 3, 4, 5, 6, 7, 50].map((n) => esperaTras(n) / 60_000)).toEqual([1, 2, 4, 8, 16, 30, 30, 30]);
+      expect(esperaTras(50)).toBe(ESPERA_MAXIMA_MS);
+    });
+
+    it("con la sesión vencida, el reloj de cada minuto no repite el 401: espera 1, 2, 4… minutos", async () => {
+      const jornadaId = await checkinEnCola();
+      sesionVencida();
+      srv.llamadas.length = 0;
+
+      // Lo que hace ProcesadorCola: una pasada al abrir y otra cada minuto, 3 horas.
+      const minutos: number[] = [];
+      for (let m = 0; m <= 180; m++) {
+        if (m > 0) adelantar(60_000);
+        const antes = intentos();
+        await procesarCola(srv.enviar);
+        if (intentos() > antes) minutos.push(m);
+      }
+
+      expect(minutos).toEqual([0, 1, 3, 7, 15, 31, 61, 91, 121, 151]);
+      const item = (await getAllItems()).find((i) => i.id === jornadaId);
+      expect(item).toMatchObject({ status: "pending", attempts: 10, error: "Tu sesión venció: sal y vuelve a entrar a la app." });
+    });
+
+    it("sin red no cuenta como intento ni espera", async () => {
+      const jornadaId = await checkinEnCola();
+      srv.estado.sinRed = true;
+
+      await procesarCola(srv.enviar);
+      await procesarCola(srv.enviar);
+
+      expect(intentos()).toBe(3); // el directo y las dos pasadas
+      const item = (await getAllItems()).find((i) => i.id === jornadaId);
+      expect(item?.attempts).toBe(0);
+      expect(item?.proximoIntento).toBeUndefined();
+    });
+
+    it("al abrir la app o al volver la señal se intenta ya, sin esperar", async () => {
+      await checkinEnCola();
+      sesionVencida();
+      await procesarCola(srv.enviar);
+      srv.estado.forzar.clear(); // volvió a entrar
+
+      expect(await procesarCola(srv.enviar)).toMatchObject({ enviados: 0, pendientes: 1 });
+      expect(await procesarCola(srv.enviar, { forzar: true })).toEqual({ enviados: 1, pendientes: 0, errores: [] });
+    });
+
+    it("desde el tercer intento la pantalla dice por qué no sube", async () => {
+      await checkinEnCola();
+      sesionVencida();
+      const vistos: Array<string | null> = [];
+      for (let i = 0; i < 3; i++) {
+        await procesarCola(srv.enviar, { forzar: true });
+        vistos.push(await porQueNoSube());
+      }
+
+      expect(vistos).toEqual([null, null, "Tu sesión venció: sal y vuelve a entrar a la app."]);
+    });
+
+    it("lo que espera no detiene lo demás que ya toca", async () => {
+      const { jornadaId } = await registrarCheckin(CHECKIN, srv.enviar);
+      await encolarFoto({ momento: "checkin", jornadaId, foto: FOTO() });
+      srv.estado.forzar.set("POST /api/upload", () => json({}, 503));
+      await procesarCola(srv.enviar);
+      srv.estado.forzar.clear();
+
+      srv.estado.sinRed = true;
+      await registrarCheckout({ jornadaId, checkOut: CHECKOUT }, srv.enviar);
+      srv.estado.sinRed = false;
+      const r = await procesarCola(srv.enviar);
+
+      expect(r).toMatchObject({ enviados: 1, pendientes: 1 });
+      expect(srv.jornadas.get(jornadaId)).toMatchObject({ abierta: false, fotos: {} });
+    });
+  });
+
   it("avisa a la pantalla el id del servidor del check-in que esperaba", async () => {
     const pantalla = new EventTarget();
     vi.stubGlobal("window", pantalla);
@@ -470,6 +570,7 @@ describe("detrás de un portal cautivo (200 con HTML)", () => {
     expect(srv.jornadas.get(jornadaId)?.abierta).toBe(true);
 
     srv.estado.portal = false;
+    adelantar(ESPERA_INICIAL_MS);
     expect(await procesarCola(srv.enviar)).toMatchObject({ pendientes: 0, errores: [] });
     expect(srv.jornadas.get(jornadaId)?.abierta).toBe(false);
   });
@@ -492,6 +593,7 @@ describe("detrás de un portal cautivo (200 con HTML)", () => {
     expect(await procesarCola(srv.enviar)).toMatchObject({ pendientes: 1, errores: [] });
 
     srv.estado.portal = false;
+    adelantar(ESPERA_INICIAL_MS);
     await procesarCola(srv.enviar);
     expect(srv.jornadas.get(jornadaId)?.fotos.checkin).toBe("f-1");
   });

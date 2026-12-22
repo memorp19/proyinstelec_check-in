@@ -8,6 +8,7 @@ import {
   cerrarErrorDeCola,
   contarCola,
   erroresDeCola,
+  porQueNoSube,
   procesarCola,
   type ErrorDeCola,
 } from "@/src/lib/sync-queue";
@@ -17,13 +18,18 @@ import {
  * volver la señal, al volver a verla, cuando se registra algo nuevo, y cada
  * minuto mientras falte algo, porque la señal puede volver sin que el
  * navegador avise. Va en el layout de `/app`.
+ *
+ * Lo que el servidor pidió reintentar espera cada vez más (`esperaTras`); al
+ * abrir la app y al volver la señal se fuerza, porque eso sí cambia algo.
  */
 export function ProcesadorCola() {
   useEffect(() => {
-    const procesar = () => {
+    const procesar = (forzar = false) => {
       if (navigator.onLine === false) return;
-      void procesarCola().catch((err) => console.error("[cola-campo]", err));
+      void procesarCola(undefined, { forzar }).catch((err) => console.error("[cola-campo]", err));
     };
+    const alVolverLaSenal = () => procesar(true);
+    const alDespertar = () => procesar();
     const alVerse = () => {
       if (document.visibilityState === "visible") procesar();
     };
@@ -35,14 +41,14 @@ export function ProcesadorCola() {
         .catch(() => {});
     };
 
-    window.addEventListener("online", procesar);
-    window.addEventListener(EVENTO_DESPERTAR, procesar);
+    window.addEventListener("online", alVolverLaSenal);
+    window.addEventListener(EVENTO_DESPERTAR, alDespertar);
     document.addEventListener("visibilitychange", alVerse);
     const intervalo = window.setInterval(revisar, 60_000);
-    procesar();
+    procesar(true);
     return () => {
-      window.removeEventListener("online", procesar);
-      window.removeEventListener(EVENTO_DESPERTAR, procesar);
+      window.removeEventListener("online", alVolverLaSenal);
+      window.removeEventListener(EVENTO_DESPERTAR, alDespertar);
       document.removeEventListener("visibilitychange", alVerse);
       window.clearInterval(intervalo);
     };
@@ -62,12 +68,14 @@ export function useCola() {
   const [enLinea, setEnLinea] = useState(true);
   const [errores, setErrores] = useState<string[]>([]);
   const [guardados, setGuardados] = useState<ErrorDeCola[]>([]);
+  const [atorado, setAtorado] = useState<string | null>(null);
 
   useEffect(() => {
     setEnLinea(navigator.onLine !== false);
     const recontar = () => {
       contarCola().then(setCuenta).catch(() => {});
       erroresDeCola().then(setGuardados).catch(() => {});
+      porQueNoSube().then(setAtorado).catch(() => {});
     };
     const alError = (e: Event) => {
       const mensaje = (e as CustomEvent<{ mensaje?: string }>).detail?.mensaje;
@@ -95,5 +103,5 @@ export function useCola() {
     void cerrarErrorDeCola(id).catch(() => {});
   }, []);
 
-  return { ...cuenta, enLinea, errores, quitarError, guardados, cerrarGuardado };
+  return { ...cuenta, enLinea, errores, quitarError, guardados, cerrarGuardado, atorado };
 }

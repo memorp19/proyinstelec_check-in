@@ -27,12 +27,19 @@ import { cambiarJornadaLocal } from "./jornada-local";
  * - una sola pasada a la vez, también entre pestañas (Web Locks).
  *
  * **Qué se reintenta:**
- * - sin red, 5xx, 401, 408, 429, o «actualiza la aplicación»: se queda, sin
- *   límite de intentos, porque se puede pasar horas sin señal;
+ * - sin red: se queda, sin contar intentos, porque se puede pasar horas sin
+ *   señal y la señal vuelve sin avisar;
+ * - 5xx, 401, 408, 429, o «actualiza la aplicación»: se queda, pero cada
+ *   respuesta así cuenta un intento (`attempts`) y la siguiente espera el
+ *   doble —1, 2, 4… minutos, hasta 30—. Si no, una sesión vencida repetía
+ *   el 401 cada minuto para siempre. El tope es de la espera, no de los
+ *   intentos: tirarlo después de N sería volver a perder fichajes. Al abrir
+ *   la app o al volver la señal se intenta ya, sin esperar; y desde el
+ *   tercer intento la pantalla dice por qué no sube;
  * - un 2xx sin el cuerpo que manda el servidor (`jornadaId`, `duracionMinutos`,
- *   `driveFileId`): no vino de él. Un portal cautivo —el wifi de una obra, el
- *   de un hotel— contesta 200 con su página, y darlo por hecho borraba el
- *   registro con la jornada abierta en el servidor;
+ *   `driveFileId`): no vino de él, y se trata igual. Un portal cautivo —el
+ *   wifi de una obra, el de un hotel— contesta 200 con su página, y darlo por
+ *   hecho borraba el registro con la jornada abierta en el servidor;
  * - la foto de salida con la jornada aún abierta (409): espera a su check-out;
  * - lo demás (400, 403, 404, 413, 415) no se arregla solo: **no se borra**.
  *   Queda en el teléfono como error (`status: "error"`), con lo que depende de
@@ -150,6 +157,18 @@ export async function enqueue(type: SyncItemType, payload: unknown): Promise<str
 export async function encolarFoto(p: { momento: Momento; jornadaId: string; foto: Blob }): Promise<string> {
   const payload: PayloadFoto = { momento: p.momento, jornadaId: p.jornadaId, bytes: await p.foto.arrayBuffer() };
   return enqueue("foto", payload);
+}
+
+/** Desde cuántos intentos con respuesta la pantalla dice por qué no sube. */
+export const INTENTOS_PARA_AVISAR = 3;
+
+/**
+ * Por qué no sube lo más viejo de la cola, si ya lleva varios intentos con
+ * respuesta del servidor (una sesión vencida, por ejemplo). Si no, `null`.
+ */
+export async function porQueNoSube(): Promise<string | null> {
+  const atorado = (await ordenados()).find((i) => vivo(i) && i.attempts >= INTENTOS_PARA_AVISAR && i.error);
+  return atorado?.error ?? null;
 }
 
 /** Cuántos registros y cuántas fotos faltan por mandar. */
@@ -298,14 +317,27 @@ export interface ResultadoDeCola {
 type Paso =
   | { tipo: "hecho"; jornadaId?: string }
   | { tipo: "esperar" }
-  | { tipo: "reintentar" }
+  /** No hubo red: no cuenta como intento. */
+  | { tipo: "sinRed" }
+  /** Algo contestó y pidió volver a intentar: cuenta, y espera más cada vez. */
+  | { tipo: "reintentar"; motivo: string }
   | { tipo: "descartar"; motivo: string };
+
+/** Un 2xx (o un 409) sin el JSON del servidor. */
+const DEL_PORTAL: Paso = {
+  tipo: "reintentar",
+  motivo: "La red contestó, pero no el servidor (¿un wifi que pide aceptar términos?)",
+};
 
 /** Lo que dice una respuesta que no fue un éxito ni un caso especial. */
 function segunLaRespuesta(r: Response, cuerpo: Record<string, unknown>): Paso {
   // «Actualiza la aplicación»: lo guardado no tiene nada malo; cuando la app
   // se actualice, la versión nueva lo manda bien.
-  if (seReintenta(r.status) || cuerpo.actualizar === true) return { tipo: "reintentar" };
+  if (cuerpo.actualizar === true) {
+    return { tipo: "reintentar", motivo: textoDe(cuerpo.error) ?? "Actualiza la aplicación (cierra y vuelve a abrirla)" };
+  }
+  if (r.status === 401) return { tipo: "reintentar", motivo: "Tu sesión venció: sal y vuelve a entrar a la app" };
+  if (seReintenta(r.status)) return { tipo: "reintentar", motivo: `El servidor no contestó bien (${r.status})` };
   return { tipo: "descartar", motivo: textoDe(cuerpo.error) ?? `El servidor lo rechazó (${r.status})` };
 }
 
@@ -314,12 +346,12 @@ async function mandarCheckin(item: SyncQueueItem, enviar: Enviar): Promise<Paso>
   try {
     r = await enviar("/api/jornada", pedido("POST", item.payload));
   } catch {
-    return { tipo: "reintentar" };
+    return { tipo: "sinRed" };
   }
   const cuerpo = await leer(r);
   if (r.ok && typeof cuerpo.jornadaId === "string") return { tipo: "hecho", jornadaId: cuerpo.jornadaId };
   // Un 2xx sin su jornada no vino del servidor (un portal cautivo).
-  if (r.ok) return { tipo: "reintentar" };
+  if (r.ok) return DEL_PORTAL;
   // Ya había entrado y la respuesta se perdió: el servidor dice cuál está
   // abierta, y esa es. Volver a crearla sería una jornada repetida.
   if (r.status === 409 && typeof cuerpo.jornadaId === "string") {
@@ -334,7 +366,7 @@ async function mandarCheckout(item: SyncQueueItem, enviar: Enviar): Promise<Paso
   try {
     r = await enviar(`/api/jornada/${encodeURIComponent(jornadaId)}`, pedido("PATCH", { checkOut }));
   } catch {
-    return { tipo: "reintentar" };
+    return { tipo: "sinRed" };
   }
   const cuerpo = await leer(r);
   if (r.ok && cierreConfirmado(cuerpo)) return { tipo: "hecho" };
@@ -342,7 +374,7 @@ async function mandarCheckout(item: SyncQueueItem, enviar: Enviar): Promise<Paso
   // servidor, con su JSON.
   if (r.status === 409 && textoDe(cuerpo.error)) return { tipo: "hecho" };
   // Un 2xx (o un 409) que no es del servidor: un portal cautivo.
-  if (r.ok || r.status === 409) return { tipo: "reintentar" };
+  if (r.ok || r.status === 409) return DEL_PORTAL;
   return segunLaRespuesta(r, cuerpo);
 }
 
@@ -355,12 +387,12 @@ async function mandarFoto(item: SyncQueueItem, enviar: Enviar): Promise<Paso> {
       pedido("POST", { tipo: momento, jornadaId, base64: bytesABase64(new Uint8Array(bytes)) }),
     );
   } catch {
-    return { tipo: "reintentar" };
+    return { tipo: "sinRed" };
   }
   const cuerpo = await leer(r);
   if (r.ok && typeof cuerpo.driveFileId === "string") return { tipo: "hecho" };
   // Un 2xx sin la foto guardada no vino del servidor: un portal cautivo.
-  if (r.ok) return { tipo: "reintentar" };
+  if (r.ok) return DEL_PORTAL;
   // La jornada sigue abierta (su cierre no ha entrado): la foto de salida espera.
   if (r.status === 409) return { tipo: "esperar" };
   return segunLaRespuesta(r, cuerpo);
@@ -436,7 +468,37 @@ async function marcarError(item: SyncQueueItem, motivo: string, resultado: Resul
   resultado.errores.push(mensaje);
 }
 
-async function pasada(enviar: Enviar): Promise<ResultadoDeCola> {
+/** La primera espera tras un intento con respuesta; se dobla en cada uno. */
+export const ESPERA_INICIAL_MS = 60_000;
+/** La espera no pasa de aquí: lo de la cola se sigue intentando, sin tirarlo. */
+export const ESPERA_MAXIMA_MS = 30 * 60_000;
+
+/** Cuánto esperar después del intento número `intentos` (1, 2, 3…). */
+export function esperaTras(intentos: number): number {
+  return Math.min(ESPERA_INICIAL_MS * 2 ** Math.max(intentos - 1, 0), ESPERA_MAXIMA_MS);
+}
+
+/** Contestaron, pero hay que volver a intentar: un intento más, y espera más. */
+async function posponer(item: SyncQueueItem, motivo: string, ahora: number): Promise<void> {
+  const intentos = (item.attempts ?? 0) + 1;
+  await updateItem(item.id, {
+    attempts: intentos,
+    error: conPunto(motivo),
+    proximoIntento: new Date(ahora + esperaTras(intentos)).toISOString(),
+  });
+}
+
+/** Un paso que no salió: sin red o con respuesta, la pasada para aquí. */
+async function noSalio(item: SyncQueueItem, paso: Paso, ahora: number): Promise<boolean> {
+  if (paso.tipo === "reintentar") await posponer(item, paso.motivo, ahora);
+  return paso.tipo === "reintentar" || paso.tipo === "sinRed";
+}
+
+async function pasada(enviar: Enviar, forzar: boolean): Promise<ResultadoDeCola> {
+  const ahora = Date.now();
+  /** Lo que se puede mandar ya: no es error y ya pasó su espera (o se fuerza). */
+  const toca = (i: SyncQueueItem) =>
+    vivo(i) && (forzar || !i.proximoIntento || Date.parse(i.proximoIntento) <= ahora);
   const resultado: ResultadoDeCola = { enviados: 0, pendientes: 0, errores: [] };
   // La pantalla lee los errores de IndexedDB al oír EVENTO_COLA.
   const terminar = async () => {
@@ -448,9 +510,9 @@ async function pasada(enviar: Enviar): Promise<ResultadoDeCola> {
   await detenerDependientes();
 
   // 1. Los check-in: dan el id que lo demás necesita.
-  for (const item of (await ordenados()).filter((i) => i.type === "checkin" && vivo(i))) {
+  for (const item of (await ordenados()).filter((i) => i.type === "checkin" && toca(i))) {
     const paso = await mandarCheckin(item, enviar);
-    if (paso.tipo === "reintentar") return terminar();
+    if (await noSalio(item, paso, ahora)) return terminar();
     if (paso.tipo === "hecho" && paso.jornadaId) {
       await resolverJornada(item.id, paso.jornadaId);
       resultado.enviados++;
@@ -464,10 +526,10 @@ async function pasada(enviar: Enviar): Promise<ResultadoDeCola> {
   const sinId = new Set(todo.filter((i) => i.type === "checkin").map((i) => i.id));
 
   // 2. Los check-out.
-  for (const item of todo.filter((i) => i.type === "checkout" && vivo(i))) {
+  for (const item of todo.filter((i) => i.type === "checkout" && toca(i))) {
     if (sinId.has(jornadaDe(item) ?? "")) continue;
     const paso = await mandarCheckout(item, enviar);
-    if (paso.tipo === "reintentar") return terminar();
+    if (await noSalio(item, paso, ahora)) return terminar();
     if (paso.tipo === "hecho") {
       await removeItem(item.id);
       resultado.enviados++;
@@ -484,10 +546,10 @@ async function pasada(enviar: Enviar): Promise<ResultadoDeCola> {
   todo = await ordenados();
   const sinIdAhora = new Set(todo.filter((i) => i.type === "checkin").map((i) => i.id));
   // Lo detenido por un error ya trae `status: "error"` y no entra.
-  for (const item of todo.filter((i) => i.type === "foto" && vivo(i))) {
+  for (const item of todo.filter((i) => i.type === "foto" && toca(i))) {
     if (sinIdAhora.has(jornadaDe(item) ?? "")) continue;
     const paso = await mandarFoto(item, enviar);
-    if (paso.tipo === "reintentar") return terminar();
+    if (await noSalio(item, paso, ahora)) return terminar();
     if (paso.tipo === "hecho") {
       await removeItem(item.id);
       resultado.enviados++;
@@ -512,22 +574,34 @@ async function conCandado(fn: () => Promise<ResultadoDeCola>): Promise<Resultado
 
 let enCurso: Promise<ResultadoDeCola> | null = null;
 let otraVez = false;
+let forzarLaSiguiente = false;
 
 /**
  * Manda lo que haya en la cola. Si ya hay una pasada en curso en esta
  * pestaña, no empieza otra: se une a ella, y al terminar da una vuelta más
  * por si llegó algo mientras tanto.
+ *
+ * `forzar`: manda también lo que está esperando tras un intento fallido.
+ * Para cuando algo cambió de verdad —volvió la señal, se abrió la app (y
+ * con ello, quizá, se volvió a entrar)—, no para el reloj.
  */
-export function procesarCola(enviar: Enviar = DE_VERDAD): Promise<ResultadoDeCola> {
+export function procesarCola(
+  enviar: Enviar = DE_VERDAD,
+  opciones: { forzar?: boolean } = {},
+): Promise<ResultadoDeCola> {
   if (enCurso) {
     otraVez = true;
+    forzarLaSiguiente ||= opciones.forzar === true;
     return enCurso;
   }
+  forzarLaSiguiente = opciones.forzar === true;
   enCurso = (async () => {
     let resultado: ResultadoDeCola;
     do {
       otraVez = false;
-      resultado = await conCandado(() => pasada(enviar));
+      const forzar = forzarLaSiguiente;
+      forzarLaSiguiente = false;
+      resultado = await conCandado(() => pasada(enviar, forzar));
     } while (otraVez);
     return resultado;
   })().finally(() => {

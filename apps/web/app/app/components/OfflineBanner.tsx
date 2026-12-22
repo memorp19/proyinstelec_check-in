@@ -11,7 +11,7 @@ import { useCola } from "./ColaDeCampo";
  * mandaba. Ahora la manda `ProcesadorCola`, y esto cuenta lo que falta.
  */
 export function OfflineBanner() {
-  const { registros, fotos, enLinea, errores, quitarError, guardados, cerrarGuardado } = useCola();
+  const { registros, fotos, enLinea, errores, quitarError, guardados, cerrarGuardado, atorado } = useCola();
   const faltan = faltanPorSubir({ registros, fotos });
 
   if (enLinea && !faltan && errores.length === 0 && guardados.length === 0) return null;
@@ -45,6 +45,8 @@ export function OfflineBanner() {
               : faltan
                 ? `Sin conexión · ${faltan}: se suben solos al volver la señal.`
                 : "Sin conexión · lo que registres se guarda en el teléfono y se sube solo al volver la señal."}
+            {/* Tras varios intentos con respuesta: lo que la persona puede arreglar. */}
+            {enLinea && faltan && atorado && <span className="block mt-1">No ha podido subir: {atorado}</span>}
           </span>
         </div>
       )}
