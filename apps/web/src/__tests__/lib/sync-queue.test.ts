@@ -8,10 +8,13 @@
  * inventados.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { _resetDB, getAllItems } from "@/src/lib/idb";
+import { _cerrarDB, _resetDB, getAllItems } from "@/src/lib/idb";
 import {
+  EVENTO_COLA,
   EVENTO_JORNADA,
+  cerrarErrorDeCola,
   contarCola,
+  erroresDeCola,
   encolarFoto,
   enqueue,
   esJornadaEnCola,
@@ -312,20 +315,96 @@ describe("procesarCola", () => {
     expect([...srv.jornadas.keys()]).toEqual(["j-1"]);
   });
 
+  // Borrarlo era perder el día sin que nadie se enterara: se queda en el
+  // teléfono como error hasta que la persona lo cierra.
   describe("lo que no se arregla solo", () => {
-    it("un check-in rechazado se quita con todo lo que dependía de él, y se avisa", async () => {
-      await diaSinSenal();
+    const RECHAZO = "Un check-in hecho sin señal no se pudo registrar: No tienes acceso a este proyecto.";
+    const rechazarCheckin = () =>
       srv.estado.forzar.set("POST /api/jornada", () => json({ error: "No tienes acceso a este proyecto" }, 403));
+
+    it("un check-in rechazado no se borra: queda como error, con lo que dependía de él detenido", async () => {
+      const jornadaId = await diaSinSenal();
+      rechazarCheckin();
 
       const r = await procesarCola(srv.enviar);
 
-      expect(r.errores).toEqual([
-        "Un check-in hecho sin señal no se pudo registrar: No tienes acceso a este proyecto.",
-      ]);
+      expect(r.errores).toEqual([RECHAZO]);
+      expect(r.pendientes).toBe(0);
       expect(await contarCola()).toEqual({ registros: 0, fotos: 0 });
+      const items = await getAllItems();
+      expect(items).toHaveLength(4);
+      expect(items.every((i) => i.status === "error")).toBe(true);
+      expect(items.find((i) => i.id === jornadaId)).toMatchObject({ error: RECHAZO });
+      expect(items.filter((i) => i.dependeDe === jornadaId)).toHaveLength(3);
+      expect(await erroresDeCola()).toEqual([
+        { id: jornadaId, mensaje: `${RECHAZO} Con él se quedaron sin subir 1 registro y 2 fotos.` },
+      ]);
     });
 
-    it("una foto que no es foto se quita y se avisa; lo demás sigue", async () => {
+    it("sigue a la vista después de recargar la app", async () => {
+      const jornadaId = await diaSinSenal();
+      rechazarCheckin();
+      await procesarCola(srv.enviar);
+
+      // Recargar: se pierde la conexión y todo lo que había en memoria.
+      _cerrarDB();
+      vi.resetModules();
+      const recargada = await import("@/src/lib/sync-queue");
+      try {
+        expect(await recargada.erroresDeCola()).toEqual([
+          { id: jornadaId, mensaje: `${RECHAZO} Con él se quedaron sin subir 1 registro y 2 fotos.` },
+        ]);
+      } finally {
+        (await import("@/src/lib/idb"))._cerrarDB();
+      }
+    });
+
+    it("no se vuelve a mandar en las pasadas siguientes", async () => {
+      await diaSinSenal();
+      rechazarCheckin();
+      await procesarCola(srv.enviar);
+      srv.estado.forzar.clear();
+      srv.llamadas.length = 0;
+
+      expect(await procesarCola(srv.enviar)).toEqual({ enviados: 0, pendientes: 0, errores: [] });
+      expect(srv.llamadas).toEqual([]);
+      expect(await erroresDeCola()).toHaveLength(1);
+    });
+
+    it("lo que se registra después para ese check-in también se detiene con él", async () => {
+      srv.estado.sinRed = true;
+      const { jornadaId } = await registrarCheckin(CHECKIN, srv.enviar);
+      srv.estado.sinRed = false;
+      rechazarCheckin();
+      await procesarCola(srv.enviar);
+      srv.estado.forzar.clear();
+
+      await registrarCheckout({ jornadaId, checkOut: CHECKOUT }, srv.enviar);
+      await encolarFoto({ momento: "checkout", jornadaId, foto: FOTO() });
+      srv.llamadas.length = 0;
+
+      expect(await procesarCola(srv.enviar)).toMatchObject({ enviados: 0, pendientes: 0 });
+      expect(srv.llamadas).toEqual([]);
+      expect((await erroresDeCola())[0].mensaje).toBe(`${RECHAZO} Con él se quedaron sin subir 1 registro y 1 foto.`);
+    });
+
+    it("al cerrarlo se quita, con lo que había detenido, y la pantalla se entera", async () => {
+      const jornadaId = await diaSinSenal();
+      rechazarCheckin();
+      await procesarCola(srv.enviar);
+      const pantalla = new EventTarget();
+      vi.stubGlobal("window", pantalla);
+      const avisos = vi.fn();
+      pantalla.addEventListener(EVENTO_COLA, avisos);
+
+      await cerrarErrorDeCola(jornadaId);
+
+      expect(await getAllItems()).toEqual([]);
+      expect(await erroresDeCola()).toEqual([]);
+      expect(avisos).toHaveBeenCalled();
+    });
+
+    it("una foto que no es foto queda como error y se avisa; lo demás sigue", async () => {
       await diaSinSenal();
       let primera = true;
       srv.estado.forzar.set("POST /api/upload", () => {
@@ -341,6 +420,9 @@ describe("procesarCola", () => {
 
       expect(r.errores).toEqual(["Una foto no se pudo subir: La foto tiene que ser JPEG, PNG o WebP."]);
       expect(r.pendientes).toBe(0);
+      expect(await erroresDeCola()).toEqual([
+        { id: expect.any(String), mensaje: "Una foto no se pudo subir: La foto tiene que ser JPEG, PNG o WebP." },
+      ]);
     });
 
     // Lo guardado está bien: cuando la app se actualice, la versión nueva lo manda.

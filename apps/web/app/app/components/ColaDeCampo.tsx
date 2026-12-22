@@ -5,8 +5,11 @@ import {
   EVENTO_COLA,
   EVENTO_DESPERTAR,
   EVENTO_ERROR,
+  cerrarErrorDeCola,
   contarCola,
+  erroresDeCola,
   procesarCola,
+  type ErrorDeCola,
 } from "@/src/lib/sync-queue";
 
 /**
@@ -48,16 +51,23 @@ export function ProcesadorCola() {
   return null;
 }
 
-/** Lo que la pantalla necesita saber de la cola: cuánto falta, si hay señal, y qué falló. */
+/**
+ * Lo que la pantalla necesita saber de la cola: cuánto falta, si hay señal, y
+ * qué falló. Lo que la cola no pudo mandar vive en IndexedDB
+ * (`erroresDeCola`): sigue a la vista después de recargar, hasta que la
+ * persona lo cierra. `errores` es lo que falló fuera de la cola.
+ */
 export function useCola() {
   const [cuenta, setCuenta] = useState({ registros: 0, fotos: 0 });
   const [enLinea, setEnLinea] = useState(true);
   const [errores, setErrores] = useState<string[]>([]);
+  const [guardados, setGuardados] = useState<ErrorDeCola[]>([]);
 
   useEffect(() => {
     setEnLinea(navigator.onLine !== false);
     const recontar = () => {
       contarCola().then(setCuenta).catch(() => {});
+      erroresDeCola().then(setGuardados).catch(() => {});
     };
     const alError = (e: Event) => {
       const mensaje = (e as CustomEvent<{ mensaje?: string }>).detail?.mensaje;
@@ -80,6 +90,10 @@ export function useCola() {
   }, []);
 
   const quitarError = useCallback((i: number) => setErrores((antes) => antes.filter((_, j) => j !== i)), []);
+  // Al cerrarlo se quita de IndexedDB; EVENTO_COLA vuelve a leer la lista.
+  const cerrarGuardado = useCallback((id: string) => {
+    void cerrarErrorDeCola(id).catch(() => {});
+  }, []);
 
-  return { ...cuenta, enLinea, errores, quitarError };
+  return { ...cuenta, enLinea, errores, quitarError, guardados, cerrarGuardado };
 }

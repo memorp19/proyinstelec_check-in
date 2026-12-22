@@ -11,10 +11,10 @@ import { useCola } from "./ColaDeCampo";
  * mandaba. Ahora la manda `ProcesadorCola`, y esto cuenta lo que falta.
  */
 export function OfflineBanner() {
-  const { registros, fotos, enLinea, errores, quitarError } = useCola();
+  const { registros, fotos, enLinea, errores, quitarError, guardados, cerrarGuardado } = useCola();
   const faltan = faltanPorSubir({ registros, fotos });
 
-  if (enLinea && !faltan && errores.length === 0) return null;
+  if (enLinea && !faltan && errores.length === 0 && guardados.length === 0) return null;
 
   return (
     <div className="space-y-2">
@@ -49,7 +49,26 @@ export function OfflineBanner() {
         </div>
       )}
 
-      {/* Lo que no se pudo mandar: ámbar y no rojo, porque lo demás sí quedó. */}
+      {/* Lo que la cola no pudo mandar: sigue en el teléfono hasta que la
+          persona lo cierra, también después de recargar. */}
+      {guardados.map((g) => (
+        <div
+          key={g.id}
+          role="alert"
+          className="flex items-start gap-2 bg-danger/10 border border-danger/40 rounded-xl px-3 py-2.5 text-left"
+        >
+          <p className="flex-1 font-mono text-xs text-danger">{g.mensaje}</p>
+          <button
+            type="button"
+            onClick={() => cerrarGuardado(g.id)}
+            className="shrink-0 min-h-tap px-2 font-mono text-[10px] text-danger underline"
+          >
+            Entendido
+          </button>
+        </div>
+      ))}
+
+      {/* Lo que falló fuera de la cola: ámbar y no rojo, porque lo demás sí quedó. */}
       {errores.map((mensaje, i) => (
         <div
           key={i}

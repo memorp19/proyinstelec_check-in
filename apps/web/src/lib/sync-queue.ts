@@ -34,8 +34,11 @@ import { cambiarJornadaLocal } from "./jornada-local";
  *   de un hotel— contesta 200 con su página, y darlo por hecho borraba el
  *   registro con la jornada abierta en el servidor;
  * - la foto de salida con la jornada aún abierta (409): espera a su check-out;
- * - lo demás (400, 403, 404, 413, 415) no se arregla solo: se quita, junto con
- *   lo que depende de ello, y la pantalla lo avisa.
+ * - lo demás (400, 403, 404, 413, 415) no se arregla solo: **no se borra**.
+ *   Queda en el teléfono como error (`status: "error"`), con lo que depende de
+ *   ello detenido, y la pantalla lo muestra hasta que la persona lo cierra.
+ *   Sobrevive a recargar: vive en IndexedDB, no en la pantalla. Borrarlo era
+ *   perder un día de trabajo sin que nadie se enterara.
  */
 
 export type Momento = "checkin" | "checkout";
@@ -72,7 +75,7 @@ export const EVENTO_COLA = "cola-campo";
 export const EVENTO_DESPERTAR = "cola-campo:despertar";
 /** Un check-in de la cola ya tiene id del servidor: `{ deCola, delServidor }`. */
 export const EVENTO_JORNADA = "cola-campo:jornada";
-/** Algo no se pudo mandar y se quitó: `{ mensaje }`. */
+/** Algo falló fuera de la cola (no se pudo guardar la foto): `{ mensaje }`. */
 export const EVENTO_ERROR = "cola-campo:error";
 
 function avisar(nombre: string, detalle?: unknown): void {
@@ -95,13 +98,24 @@ export function avisarErrorDeCola(mensaje: string): void {
  * falta nada.
  */
 export function faltanPorSubir(c: { registros: number; fotos: number }): string {
-  const partes = [
+  const cuanto = cuantos(c);
+  if (!cuanto) return "";
+  return `${c.registros + c.fotos === 1 ? "Falta" : "Faltan"} ${cuanto} por subir`;
+}
+
+/** «1 registro y 2 fotos». */
+function cuantos(c: { registros: number; fotos: number }): string {
+  return [
     c.registros > 0 ? `${c.registros} ${c.registros === 1 ? "registro" : "registros"}` : "",
     c.fotos > 0 ? `${c.fotos} ${c.fotos === 1 ? "foto" : "fotos"}` : "",
-  ].filter(Boolean);
-  if (partes.length === 0) return "";
-  return `${c.registros + c.fotos === 1 ? "Falta" : "Faltan"} ${partes.join(" y ")} por subir`;
+  ]
+    .filter(Boolean)
+    .join(" y ");
 }
+
+const esRegistro = (i: SyncQueueItem) => i.type === "checkin" || i.type === "checkout";
+/** Lo que todavía se va a mandar: todo menos los errores y lo que detienen. */
+const vivo = (i: SyncQueueItem) => i.status !== "error";
 
 // ── Encolar y contar ──────────────────────────────────────────────────────────
 
@@ -140,11 +154,43 @@ export async function encolarFoto(p: { momento: Momento; jornadaId: string; foto
 
 /** Cuántos registros y cuántas fotos faltan por mandar. */
 export async function contarCola(): Promise<{ registros: number; fotos: number }> {
-  const items = await getAllItems();
+  const items = (await getAllItems()).filter(vivo);
   return {
-    registros: items.filter((i) => i.type === "checkin" || i.type === "checkout").length,
+    registros: items.filter(esRegistro).length,
     fotos: items.filter((i) => i.type === "foto").length,
   };
+}
+
+export interface ErrorDeCola {
+  id: string;
+  mensaje: string;
+}
+
+/**
+ * Lo que no se pudo mandar, para la pantalla: uno por error, con lo que se
+ * detuvo con él. Se lee de IndexedDB, así que sigue ahí después de recargar.
+ */
+export async function erroresDeCola(): Promise<ErrorDeCola[]> {
+  const items = (await getAllItems()).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  return items
+    .filter((i) => i.status === "error" && !i.dependeDe)
+    .map((i) => {
+      const detenidos = items.filter((o) => o.dependeDe === i.id);
+      const con = cuantos({
+        registros: detenidos.filter(esRegistro).length,
+        fotos: detenidos.filter((o) => o.type === "foto").length,
+      });
+      const mensaje = i.error ?? QUE[i.type] ?? "Algo no se pudo mandar";
+      return { id: i.id, mensaje: con ? `${mensaje} Con él se quedaron sin subir ${con}.` : mensaje };
+    });
+}
+
+/** La persona ya lo vio: se quita el error, con lo que había detenido. */
+export async function cerrarErrorDeCola(id: string): Promise<void> {
+  for (const i of await getAllItems()) {
+    if (i.id === id || i.dependeDe === id) await removeItem(i.id);
+  }
+  avisar(EVENTO_COLA);
 }
 
 /** Si el id es el de un check-in que sigue en la cola: todavía no existe en el servidor. */
@@ -243,9 +289,9 @@ export async function registrarCheckout(
 export interface ResultadoDeCola {
   /** Lo que se mandó en esta pasada. */
   enviados: number;
-  /** Lo que sigue en la cola. */
+  /** Lo que sigue en la cola por mandar (sin los errores). */
   pendientes: number;
-  /** Lo que no se pudo mandar y se quitó, dicho para la persona. */
+  /** Lo que en esta pasada no se pudo mandar, dicho para la persona. Queda guardado como error. */
   errores: string[];
 }
 
@@ -351,41 +397,65 @@ async function resolverJornada(deCola: string, delServidor: string): Promise<voi
   avisar(EVENTO_JORNADA, { deCola, delServidor });
 }
 
-/** Lo que no se puede mandar se quita, con lo que depende de ello. */
-async function descartar(item: SyncQueueItem, motivo: string, resultado: ResultadoDeCola): Promise<void> {
-  const dependientes = (await getAllItems()).filter((otro) => {
-    if (otro.id === item.id) return false;
-    // Lo que esperaba el id de este check-in ya nunca lo va a tener.
-    if (item.type === "checkin") return jornadaDe(otro) === item.id;
-    // Sin cierre, la foto de salida no tiene dónde ponerse.
-    if (item.type === "checkout") {
-      return otro.type === "foto" && (otro.payload as PayloadFoto).momento === "checkout" && jornadaDe(otro) === jornadaDe(item);
+/** Si `otro` ya no se puede mandar porque `raiz` no se pudo. */
+function dependeDe(otro: SyncQueueItem, raiz: SyncQueueItem): boolean {
+  if (otro.id === raiz.id) return false;
+  // Lo que esperaba el id de este check-in ya nunca lo va a tener.
+  if (raiz.type === "checkin") return jornadaDe(otro) === raiz.id;
+  // Sin cierre, la foto de salida no tiene dónde ponerse.
+  if (raiz.type === "checkout") {
+    return otro.type === "foto" && (otro.payload as PayloadFoto).momento === "checkout" && jornadaDe(otro) === jornadaDe(raiz);
+  }
+  return false;
+}
+
+/**
+ * Detiene lo que depende de un error: de `raiz`, o de todos los que haya.
+ * También lo que llegó después, como el check-out de un check-in que ya
+ * había fallado.
+ */
+async function detenerDependientes(raiz?: SyncQueueItem): Promise<void> {
+  const items = await getAllItems();
+  const raices = raiz ? [raiz] : items.filter((i) => i.status === "error" && !i.dependeDe);
+  for (const r of raices) {
+    for (const otro of items) {
+      if (vivo(otro) && dependeDe(otro, r)) await updateItem(otro.id, { status: "error", dependeDe: r.id });
     }
-    return false;
-  });
-  for (const d of dependientes) await removeItem(d.id);
-  await removeItem(item.id);
-  resultado.errores.push(`${QUE[item.type] ?? "Algo no se pudo mandar"}: ${conPunto(motivo)}`);
+  }
+}
+
+/**
+ * Lo que no se puede mandar **no se borra**: queda como error, con su motivo,
+ * y lo que depende de ello se detiene con él. Se quita cuando la persona lo
+ * cierra (`cerrarErrorDeCola`).
+ */
+async function marcarError(item: SyncQueueItem, motivo: string, resultado: ResultadoDeCola): Promise<void> {
+  const mensaje = `${QUE[item.type] ?? "Algo no se pudo mandar"}: ${conPunto(motivo)}`;
+  await updateItem(item.id, { status: "error", error: mensaje });
+  await detenerDependientes({ ...item, status: "error" });
+  resultado.errores.push(mensaje);
 }
 
 async function pasada(enviar: Enviar): Promise<ResultadoDeCola> {
   const resultado: ResultadoDeCola = { enviados: 0, pendientes: 0, errores: [] };
+  // La pantalla lee los errores de IndexedDB al oír EVENTO_COLA.
   const terminar = async () => {
-    resultado.pendientes = (await getAllItems()).length;
+    resultado.pendientes = (await getAllItems()).filter(vivo).length;
     avisar(EVENTO_COLA);
-    for (const mensaje of resultado.errores) avisar(EVENTO_ERROR, { mensaje });
     return resultado;
   };
 
+  await detenerDependientes();
+
   // 1. Los check-in: dan el id que lo demás necesita.
-  for (const item of (await ordenados()).filter((i) => i.type === "checkin")) {
+  for (const item of (await ordenados()).filter((i) => i.type === "checkin" && vivo(i))) {
     const paso = await mandarCheckin(item, enviar);
     if (paso.tipo === "reintentar") return terminar();
     if (paso.tipo === "hecho" && paso.jornadaId) {
       await resolverJornada(item.id, paso.jornadaId);
       resultado.enviados++;
     } else if (paso.tipo === "descartar") {
-      await descartar(item, paso.motivo, resultado);
+      await marcarError(item, paso.motivo, resultado);
     }
   }
 
@@ -394,7 +464,7 @@ async function pasada(enviar: Enviar): Promise<ResultadoDeCola> {
   const sinId = new Set(todo.filter((i) => i.type === "checkin").map((i) => i.id));
 
   // 2. Los check-out.
-  for (const item of todo.filter((i) => i.type === "checkout")) {
+  for (const item of todo.filter((i) => i.type === "checkout" && vivo(i))) {
     if (sinId.has(jornadaDe(item) ?? "")) continue;
     const paso = await mandarCheckout(item, enviar);
     if (paso.tipo === "reintentar") return terminar();
@@ -402,7 +472,7 @@ async function pasada(enviar: Enviar): Promise<ResultadoDeCola> {
       await removeItem(item.id);
       resultado.enviados++;
     } else if (paso.tipo === "descartar") {
-      await descartar(item, paso.motivo, resultado);
+      await marcarError(item, paso.motivo, resultado);
     }
   }
 
@@ -413,7 +483,8 @@ async function pasada(enviar: Enviar): Promise<ResultadoDeCola> {
   // jornada sigue abierta por otra razón, el servidor contesta 409 y espera.
   todo = await ordenados();
   const sinIdAhora = new Set(todo.filter((i) => i.type === "checkin").map((i) => i.id));
-  for (const item of todo.filter((i) => i.type === "foto")) {
+  // Lo detenido por un error ya trae `status: "error"` y no entra.
+  for (const item of todo.filter((i) => i.type === "foto" && vivo(i))) {
     if (sinIdAhora.has(jornadaDe(item) ?? "")) continue;
     const paso = await mandarFoto(item, enviar);
     if (paso.tipo === "reintentar") return terminar();
@@ -421,7 +492,7 @@ async function pasada(enviar: Enviar): Promise<ResultadoDeCola> {
       await removeItem(item.id);
       resultado.enviados++;
     } else if (paso.tipo === "descartar") {
-      await descartar(item, paso.motivo, resultado);
+      await marcarError(item, paso.motivo, resultado);
     }
   }
 
