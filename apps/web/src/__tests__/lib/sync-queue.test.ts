@@ -13,6 +13,7 @@ import {
   EVENTO_JORNADA,
   contarCola,
   encolarFoto,
+  enqueue,
   esJornadaEnCola,
   faltanPorSubir,
   procesarCola,
@@ -361,6 +362,23 @@ describe("procesarCola", () => {
     await procesarCola(srv.enviar);
 
     expect(avisos).toEqual([{ deCola, delServidor: "j-1" }]);
+  });
+});
+
+describe("el orden de la cola", () => {
+  // Dos altas en el mismo milisegundo empataban, y el desempate era el id
+  // aleatorio: las fotos salían a veces al revés.
+  it("dos altas en el mismo milisegundo se mandan en el orden en que entraron", async () => {
+    const reloj = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-26T14:00:00.000Z"));
+    try {
+      const ids: string[] = [];
+      for (let i = 0; i < 8; i++) ids.push(await enqueue("foto", { momento: "checkin", jornadaId: `j-${i}`, bytes: new ArrayBuffer(1) }));
+
+      const enOrden = (await getAllItems()).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((i) => i.id);
+      expect(enOrden).toEqual(ids);
+    } finally {
+      reloj.mockRestore();
+    }
   });
 });
 

@@ -101,6 +101,19 @@ export function faltanPorSubir(c: { registros: number; fotos: number }): string 
 
 // ── Encolar y contar ──────────────────────────────────────────────────────────
 
+let ultimaAlta = 0;
+
+/**
+ * El momento del alta, estrictamente creciente en esta pestaña. La cola se
+ * manda en orden de `createdAt`; dos altas en el mismo milisegundo (la foto
+ * justo después de su registro) empataban, y el desempate lo hacía el id, que
+ * es aleatorio.
+ */
+function momentoDeAlta(): string {
+  ultimaAlta = Math.max(Date.now(), ultimaAlta + 1);
+  return new Date(ultimaAlta).toISOString();
+}
+
 export async function enqueue(type: SyncItemType, payload: unknown): Promise<string> {
   const id = crypto.randomUUID();
   await addToQueue({
@@ -109,7 +122,7 @@ export async function enqueue(type: SyncItemType, payload: unknown): Promise<str
     payload,
     status: "pending",
     attempts: 0,
-    createdAt: new Date().toISOString(),
+    createdAt: momentoDeAlta(),
   });
   avisar(EVENTO_COLA);
   return id;
