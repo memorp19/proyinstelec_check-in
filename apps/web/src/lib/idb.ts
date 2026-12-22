@@ -2,7 +2,8 @@ import { openDB, deleteDB, type DBSchema, type IDBPDatabase } from "idb";
 
 // ── Schema ────────────────────────────────────────────────────────────────────
 
-export type SyncItemType = "checkin" | "checkout" | "evidencia";
+/** `foto`: la del check-in o del check-out, que se sube después de su registro. */
+export type SyncItemType = "checkin" | "checkout" | "evidencia" | "foto";
 export type SyncItemStatus = "pending" | "syncing" | "done" | "error";
 
 export interface SyncQueueItem {
@@ -13,6 +14,16 @@ export interface SyncQueueItem {
   attempts: number;
   createdAt: string; // ISO
   error?: string;
+  /**
+   * El id del error que lo detiene: un check-out o una foto cuyo check-in (o
+   * cuyo cierre) no se pudo registrar. Se queda con él, y se quita con él.
+   */
+  dependeDe?: string;
+  /**
+   * Cuándo se vuelve a intentar (ISO), tras una respuesta del servidor que
+   * pidió esperar. Sin él, va en la siguiente pasada.
+   */
+  proximoIntento?: string;
 }
 
 interface ProyinstelecDB extends DBSchema {
@@ -39,12 +50,15 @@ async function getDB(): Promise<IDBPDatabase<ProyinstelecDB>> {
   return _db;
 }
 
+/** Para las pruebas: suelta la conexión sin borrar nada, como al recargar la página. */
+export function _cerrarDB(): void {
+  _db?.close();
+  _db = null;
+}
+
 /** Exposed for test teardown — closes and deletes the database so each test starts fresh. */
 export async function _resetDB(): Promise<void> {
-  if (_db) {
-    _db.close();
-    _db = null;
-  }
+  _cerrarDB();
   await deleteDB("proyinstelec");
 }
 
@@ -67,7 +81,7 @@ export async function getAllItems(): Promise<SyncQueueItem[]> {
 
 export async function updateItem(
   id: string,
-  patch: Partial<Pick<SyncQueueItem, "status" | "attempts" | "error">>,
+  patch: Partial<Pick<SyncQueueItem, "status" | "attempts" | "error" | "payload" | "dependeDe" | "proximoIntento">>,
 ): Promise<void> {
   const db = await getDB();
   const item = await db.get("sync-queue", id);
