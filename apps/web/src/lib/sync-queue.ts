@@ -29,6 +29,10 @@ import { cambiarJornadaLocal } from "./jornada-local";
  * **Qué se reintenta:**
  * - sin red, 5xx, 401, 408, 429, o «actualiza la aplicación»: se queda, sin
  *   límite de intentos, porque se puede pasar horas sin señal;
+ * - un 2xx sin el cuerpo que manda el servidor (`jornadaId`, `duracionMinutos`,
+ *   `driveFileId`): no vino de él. Un portal cautivo —el wifi de una obra, el
+ *   de un hotel— contesta 200 con su página, y darlo por hecho borraba el
+ *   registro con la jornada abierta en el servidor;
  * - la foto de salida con la jornada aún abierta (409): espera a su check-out;
  * - lo demás (400, 403, 404, 413, 415) no se arregla solo: se quita, junto con
  *   lo que depende de ello, y la pantalla lo avisa.
@@ -169,6 +173,10 @@ const leer = async (r: Response): Promise<Record<string, unknown>> =>
 const seReintenta = (status: number) => status === 401 || status === 408 || status === 429 || status >= 500;
 
 const textoDe = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+
+/** El servidor confirmó el cierre: su respuesta trae la jornada o la duración. */
+const cierreConfirmado = (c: Record<string, unknown>) =>
+  typeof c.jornadaId === "string" || typeof c.duracionMinutos === "number";
 const conPunto = (t: string) => (/[.!?]$/.test(t) ? t : `${t}.`);
 
 /**
@@ -191,7 +199,8 @@ export async function registrarCheckin(
   }
   const cuerpo = await leer(r);
   if (r.ok && typeof cuerpo.jornadaId === "string") return { jornadaId: cuerpo.jornadaId, enCola: false };
-  if (seReintenta(r.status)) return aLaCola();
+  // Un 2xx sin su jornada no vino del servidor (un portal cautivo): a la cola.
+  if (r.ok || seReintenta(r.status)) return aLaCola();
   throw new Error(textoDe(cuerpo.error) ?? "Error al registrar el check-in");
 }
 
@@ -218,13 +227,14 @@ export async function registrarCheckout(
     return aLaCola();
   }
   const cuerpo = await leer(r);
-  if (r.ok) {
+  if (r.ok && cierreConfirmado(cuerpo)) {
     return {
       duracionMinutos: typeof cuerpo.duracionMinutos === "number" ? cuerpo.duracionMinutos : null,
       enCola: false,
     };
   }
-  if (seReintenta(r.status)) return aLaCola();
+  // Un 2xx que no confirma el cierre no vino del servidor: a la cola.
+  if (r.ok || seReintenta(r.status)) return aLaCola();
   throw new Error(textoDe(cuerpo.error) ?? "Error al registrar el check-out");
 }
 
@@ -262,6 +272,8 @@ async function mandarCheckin(item: SyncQueueItem, enviar: Enviar): Promise<Paso>
   }
   const cuerpo = await leer(r);
   if (r.ok && typeof cuerpo.jornadaId === "string") return { tipo: "hecho", jornadaId: cuerpo.jornadaId };
+  // Un 2xx sin su jornada no vino del servidor (un portal cautivo).
+  if (r.ok) return { tipo: "reintentar" };
   // Ya había entrado y la respuesta se perdió: el servidor dice cuál está
   // abierta, y esa es. Volver a crearla sería una jornada repetida.
   if (r.status === 409 && typeof cuerpo.jornadaId === "string") {
@@ -278,9 +290,14 @@ async function mandarCheckout(item: SyncQueueItem, enviar: Enviar): Promise<Paso
   } catch {
     return { tipo: "reintentar" };
   }
-  // Ya estaba cerrada: este mismo cierre entró antes.
-  if (r.ok || r.status === 409) return { tipo: "hecho" };
-  return segunLaRespuesta(r, await leer(r));
+  const cuerpo = await leer(r);
+  if (r.ok && cierreConfirmado(cuerpo)) return { tipo: "hecho" };
+  // Ya estaba cerrada: este mismo cierre entró antes. Solo si lo dice el
+  // servidor, con su JSON.
+  if (r.status === 409 && textoDe(cuerpo.error)) return { tipo: "hecho" };
+  // Un 2xx (o un 409) que no es del servidor: un portal cautivo.
+  if (r.ok || r.status === 409) return { tipo: "reintentar" };
+  return segunLaRespuesta(r, cuerpo);
 }
 
 async function mandarFoto(item: SyncQueueItem, enviar: Enviar): Promise<Paso> {
@@ -294,10 +311,13 @@ async function mandarFoto(item: SyncQueueItem, enviar: Enviar): Promise<Paso> {
   } catch {
     return { tipo: "reintentar" };
   }
-  if (r.ok) return { tipo: "hecho" };
+  const cuerpo = await leer(r);
+  if (r.ok && typeof cuerpo.driveFileId === "string") return { tipo: "hecho" };
+  // Un 2xx sin la foto guardada no vino del servidor: un portal cautivo.
+  if (r.ok) return { tipo: "reintentar" };
   // La jornada sigue abierta (su cierre no ha entrado): la foto de salida espera.
   if (r.status === 409) return { tipo: "esperar" };
-  return segunLaRespuesta(r, await leer(r));
+  return segunLaRespuesta(r, cuerpo);
 }
 
 const QUE: Record<string, string> = {

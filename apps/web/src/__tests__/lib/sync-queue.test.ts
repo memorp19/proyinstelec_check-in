@@ -25,6 +25,13 @@ import {
 const json = (cuerpo: unknown, status = 200) =>
   new Response(JSON.stringify(cuerpo), { status, headers: { "Content-Type": "application/json" } });
 
+/** Lo que contesta el wifi de una obra o de un hotel antes de dejar pasar: 200 con HTML. */
+const paginaDelPortal = (status = 200) =>
+  new Response("<html><body>Acepta los términos para navegar</body></html>", {
+    status,
+    headers: { "Content-Type": "text/html" },
+  });
+
 /** Un servidor con estado: jornadas, fotos en "Drive" y lo que se le pidió. */
 function servidorFalso() {
   const jornadas = new Map<string, { abierta: boolean; fotos: Partial<Record<"checkin" | "checkout", string>> }>();
@@ -35,6 +42,8 @@ function servidorFalso() {
     sinRed: false,
     /** La siguiente petición llega y se procesa, pero la respuesta se pierde. */
     perderRespuesta: false,
+    /** Un portal cautivo: a todo contesta 200 con su página, y nada llega al servidor. */
+    portal: false,
     /** Respuestas forzadas por ruta, para los rechazos. */
     forzar: new Map<string, () => Response>(),
     subidasADrive: 0,
@@ -80,6 +89,7 @@ function servidorFalso() {
     const metodo = init.method ?? "GET";
     llamadas.push({ url, metodo, cuerpo });
     if (estado.sinRed) throw new TypeError("Failed to fetch");
+    if (estado.portal) return paginaDelPortal();
     const r = responder(url, metodo, cuerpo);
     if (metodo === "PATCH" && estado.alCerrar) {
       const hacer = estado.alCerrar;
@@ -362,6 +372,70 @@ describe("procesarCola", () => {
     await procesarCola(srv.enviar);
 
     expect(avisos).toEqual([{ deCola, delServidor: "j-1" }]);
+  });
+});
+
+// Un portal cautivo contesta 200 con su página: nada de eso llegó al servidor.
+describe("detrás de un portal cautivo (200 con HTML)", () => {
+  it("el check-out de la cola no se da por hecho: se queda y entra al salir del portal", async () => {
+    const { jornadaId } = await registrarCheckin(CHECKIN, srv.enviar);
+    srv.estado.sinRed = true;
+    await registrarCheckout({ jornadaId, checkOut: CHECKOUT }, srv.enviar);
+    srv.estado.sinRed = false;
+    srv.estado.portal = true;
+
+    expect(await procesarCola(srv.enviar)).toMatchObject({ pendientes: 1, errores: [] });
+    expect(srv.jornadas.get(jornadaId)?.abierta).toBe(true);
+
+    srv.estado.portal = false;
+    expect(await procesarCola(srv.enviar)).toMatchObject({ pendientes: 0, errores: [] });
+    expect(srv.jornadas.get(jornadaId)?.abierta).toBe(false);
+  });
+
+  it("un 409 que no es del servidor tampoco cuenta como cierre", async () => {
+    const { jornadaId } = await registrarCheckin(CHECKIN, srv.enviar);
+    srv.estado.sinRed = true;
+    await registrarCheckout({ jornadaId, checkOut: CHECKOUT }, srv.enviar);
+    srv.estado.sinRed = false;
+    srv.estado.forzar.set(`PATCH /api/jornada/${jornadaId}`, () => paginaDelPortal(409));
+
+    expect(await procesarCola(srv.enviar)).toMatchObject({ pendientes: 1, errores: [] });
+  });
+
+  it("la foto no se da por subida", async () => {
+    const { jornadaId } = await registrarCheckin(CHECKIN, srv.enviar);
+    await encolarFoto({ momento: "checkin", jornadaId, foto: FOTO() });
+    srv.estado.portal = true;
+
+    expect(await procesarCola(srv.enviar)).toMatchObject({ pendientes: 1, errores: [] });
+
+    srv.estado.portal = false;
+    await procesarCola(srv.enviar);
+    expect(srv.jornadas.get(jornadaId)?.fotos.checkin).toBe("f-1");
+  });
+
+  it("el check-in de la cola no se descarta: se queda con todo lo que depende de él", async () => {
+    await diaSinSenal();
+    srv.estado.portal = true;
+
+    expect(await procesarCola(srv.enviar)).toMatchObject({ pendientes: 4, errores: [] });
+  });
+
+  it("con señal, el check-out directo se va a la cola en vez de darse por cerrado", async () => {
+    const { jornadaId } = await registrarCheckin(CHECKIN, srv.enviar);
+    srv.estado.portal = true;
+
+    expect(await registrarCheckout({ jornadaId, checkOut: CHECKOUT }, srv.enviar)).toEqual({
+      duracionMinutos: null,
+      enCola: true,
+    });
+    expect(await contarCola()).toEqual({ registros: 1, fotos: 0 });
+  });
+
+  it("con señal, el check-in directo se va a la cola en vez de fallar", async () => {
+    srv.estado.portal = true;
+
+    expect((await registrarCheckin(CHECKIN, srv.enviar)).enCola).toBe(true);
   });
 });
 
