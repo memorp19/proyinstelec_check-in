@@ -90,10 +90,16 @@ describe("POST /api/jornada (check-in)", () => {
 
   it("returns 409 when user already has an open jornada", async () => {
     mockAuth.mockResolvedValue(PLANTA_SESSION as any);
-    vi.mocked(getOpenJornada).mockResolvedValue({ id: "existing" } as any);
+    vi.mocked(getOpenJornada).mockResolvedValue({ id: "existing", proyectoId: "proj-otro" } as any);
 
     const res = await POST(makeRequest("http://localhost/api/jornada", VALID_CHECKIN_BODY));
     expect(res.status).toBe(409);
+    // La cola del teléfono la adopta solo si es del mismo proyecto.
+    expect(await res.json()).toEqual({
+      error: "Ya tienes una jornada abierta",
+      jornadaId: "existing",
+      proyectoId: "proj-otro",
+    });
   });
 
   it("creates jornada and returns 201 with jornadaId for planta", async () => {

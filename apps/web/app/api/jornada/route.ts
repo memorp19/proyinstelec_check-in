@@ -61,8 +61,10 @@ export async function POST(req: NextRequest) {
     // Prevent double check-in
     const open = await getOpenJornada(usuarioId);
     if (open) {
+      // Con su proyecto: la cola del teléfono adopta esta jornada solo si es
+      // la del check-in que reintenta, no una abierta en otro proyecto.
       return NextResponse.json(
-        { error: "Ya tienes una jornada abierta", jornadaId: open.id },
+        { error: "Ya tienes una jornada abierta", jornadaId: open.id, proyectoId: open.proyectoId },
         { status: 409 },
       );
     }

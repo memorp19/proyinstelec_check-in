@@ -20,7 +20,9 @@ import { cambiarJornadaLocal } from "./jornada-local";
  *
  * **Sin duplicados:**
  * - check-in: si entró pero la respuesta se perdió, el reintento recibe 409
- *   con la jornada abierta, y esa se adopta;
+ *   con la jornada abierta, y esa se adopta **si es del mismo proyecto**. Si
+ *   es de otro, no es este check-in: queda como error a la vista, para que
+ *   la persona cierre aquella y vuelva a registrarlo;
  * - check-out: si ya estaba cerrada (409), cuenta como hecho;
  * - foto: el servidor la pone en su jornada una sola vez, y a un reintento le
  *   devuelve la que ya estaba;
@@ -353,9 +355,17 @@ async function mandarCheckin(item: SyncQueueItem, enviar: Enviar): Promise<Paso>
   // Un 2xx sin su jornada no vino del servidor (un portal cautivo).
   if (r.ok) return DEL_PORTAL;
   // Ya había entrado y la respuesta se perdió: el servidor dice cuál está
-  // abierta, y esa es. Volver a crearla sería una jornada repetida.
+  // abierta, y esa es. Volver a crearla sería una jornada repetida. Pero
+  // solo si es del mismo proyecto: una abierta en otro no es este check-in,
+  // y adoptarla pondría su salida y sus fotos en la jornada equivocada.
   if (r.status === 409 && typeof cuerpo.jornadaId === "string") {
-    return { tipo: "hecho", jornadaId: cuerpo.jornadaId };
+    if (cuerpo.proyectoId === (item.payload as PayloadCheckin).proyectoId) {
+      return { tipo: "hecho", jornadaId: cuerpo.jornadaId };
+    }
+    return {
+      tipo: "descartar",
+      motivo: "Ya tenías abierta una jornada en otro proyecto. Ciérrala y vuelve a registrar este check-in",
+    };
   }
   return segunLaRespuesta(r, cuerpo);
 }

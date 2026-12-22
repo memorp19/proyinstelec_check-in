@@ -41,7 +41,10 @@ const paginaDelPortal = (status = 200) =>
 
 /** Un servidor con estado: jornadas, fotos en "Drive" y lo que se le pidió. */
 function servidorFalso() {
-  const jornadas = new Map<string, { abierta: boolean; fotos: Partial<Record<"checkin" | "checkout", string>> }>();
+  const jornadas = new Map<
+    string,
+    { abierta: boolean; proyectoId: string; fotos: Partial<Record<"checkin" | "checkout", string>> }
+  >();
   const llamadas: Array<{ url: string; metodo: string; cuerpo: Record<string, unknown> }> = [];
   const estado = {
     /** Lo que pasa en el teléfono mientras el servidor atiende un cierre. */
@@ -62,11 +65,16 @@ function servidorFalso() {
     if (forzada) return forzada();
 
     if (metodo === "POST" && url === "/api/jornada") {
-      // Como getOpenJornada: con una abierta, 409 con su id.
+      // Como getOpenJornada: con una abierta, 409 con su id y su proyecto.
       const abierta = [...jornadas].find(([, j]) => j.abierta);
-      if (abierta) return json({ error: "Ya tienes una jornada abierta", jornadaId: abierta[0] }, 409);
+      if (abierta) {
+        return json(
+          { error: "Ya tienes una jornada abierta", jornadaId: abierta[0], proyectoId: abierta[1].proyectoId },
+          409,
+        );
+      }
       const id = `j-${siguiente++}`;
-      jornadas.set(id, { abierta: true, fotos: {} });
+      jornadas.set(id, { abierta: true, proyectoId: String(cuerpo.proyectoId), fotos: {} });
       return json({ jornadaId: id }, 201);
     }
     const cierre = url.match(/^\/api\/jornada\/(.+)$/);
@@ -212,7 +220,7 @@ describe("procesarCola", () => {
     ]);
     // Con el id del servidor, no el de la cola.
     expect(srv.llamadas[2].cuerpo.jornadaId).toBe("j-1");
-    expect(srv.jornadas.get("j-1")).toEqual({ abierta: false, fotos: { checkin: "f-1", checkout: "f-2" } });
+    expect(srv.jornadas.get("j-1")).toEqual({ abierta: false, proyectoId: "p-1", fotos: { checkin: "f-1", checkout: "f-2" } });
     expect(await contarCola()).toEqual({ registros: 0, fotos: 0 });
   });
 
@@ -238,6 +246,25 @@ describe("procesarCola", () => {
     expect([...srv.jornadas.keys()]).toEqual(["j-1"]);
     expect(srv.jornadas.get("j-1")?.fotos).toEqual({ checkin: "f-1", checkout: "f-2" });
     expect(await contarCola()).toEqual({ registros: 0, fotos: 0 });
+  });
+
+  // Una jornada abierta en otro proyecto no es la de este check-in: adoptarla
+  // ponía la salida y las fotos de aquí en la jornada de allá.
+  it("una jornada abierta en otro proyecto no se adopta: queda como error a la vista", async () => {
+    await registrarCheckin({ ...CHECKIN, proyectoId: "p-otro" }, srv.enviar);
+    const jornadaId = await diaSinSenal();
+
+    const r = await procesarCola(srv.enviar);
+
+    const mensaje =
+      "Un check-in hecho sin señal no se pudo registrar: Ya tenías abierta una jornada en otro proyecto. " +
+      "Ciérrala y vuelve a registrar este check-in.";
+    expect(r.errores).toEqual([mensaje]);
+    expect(srv.jornadas.get("j-1")).toMatchObject({ abierta: true, proyectoId: "p-otro", fotos: {} });
+    expect(srv.llamadas.filter((l) => l.metodo === "PATCH")).toEqual([]);
+    expect(await erroresDeCola()).toEqual([
+      { id: jornadaId, mensaje: `${mensaje} Con él se quedaron sin subir 1 registro y 2 fotos.` },
+    ]);
   });
 
   it("sin fotos repetidas: si la respuesta de la subida se perdió, el reintento no sube otra", async () => {
