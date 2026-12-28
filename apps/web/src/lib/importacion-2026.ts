@@ -428,18 +428,45 @@ export function aplicarAjustes(filas: FilaCotizacion[], ajustes: Ajuste[]): Apli
 // ── Orden de compra ───────────────────────────────────────────────────────────
 
 /**
- * La OC tal como está capturada, o null.
+ * La OC tal como está capturada, o null si la celda está vacía.
  *
- * El guion es la forma del equipo de decir "no hay OC"; se guarda como NULL y
- * no como el texto "-", que después nadie sabría si es un dato o una marca.
+ * El guion llega tal cual; qué se hace con él lo decide
+ * `guionSoloEnAsignadas`, después de los ajustes.
  *
  * Nunca se interpreta como número ni como fecha: hay OC que son `78627`, otras
  * `MEX01-0000230798` y otras `Co0001/150/26/255492`. Es un identificador.
  */
 export function ordenCompraCruda(celda: Celda | undefined): string | null {
   const v = texto(celda);
-  if (!v || v === "-") return null;
-  return v;
+  return v || null;
+}
+
+/**
+ * El «-» del Control: **sin número de OC**, capturado a mano.
+ *
+ * No es «no se cotiza» (decisión del 28 dic). En 2026 hay 22, y 21 se
+ * facturaron sin número de OC (Control de Proceso); la mayoría son de
+ * clientes que no la emiten. El Apps Script, al leer, lo trata como celda
+ * vacía. La OT sin cotización (garantía, cortesía) tiene su propia marca en el
+ * ERP, distinta de esta.
+ */
+export const OC_GUION = "-";
+
+/**
+ * Deja el «-» solo en las versiones ASIGNADA; en las demás pasa a NULL.
+ *
+ * En una ASIGNADA dice «se trabajó, y se factura, sin número de OC», y se
+ * conserva: como NULL parecería que espera la OC del cliente, y 21 de las 22
+ * ya se cobraron. Fuera de ASIGNADA solo puede decir «todavía no hay OC», que
+ * en el ERP es NULL; así una con OT sigue cargando como «se cotiza después».
+ *
+ * Va **después** de los ajustes: la 254 v0 es ENVIADA en el Control y su
+ * ajuste la pasa a ASIGNADA, así que conserva su «-».
+ */
+export function guionSoloEnAsignadas(filas: FilaCotizacion[]): void {
+  for (const f of filas) {
+    if (f.ordenCompra === OC_GUION && f.estatus !== "ASIGNADA") f.ordenCompra = null;
+  }
 }
 
 /**
@@ -1052,6 +1079,19 @@ export function revisarCotizacion(
     if (f.estatus === "ASIGNADA" && !f.ordenCompra) {
       hallazgos.push(
         informativo("asignada-sin-oc", `${ref} v${f.version}`, "ASIGNADA sin orden de compra todavía"),
+      );
+    }
+
+    // Tampoco es un problema: se trabajó sin número de OC. Se enumeran aparte
+    // de «asignada-sin-oc» porque no esperan nada; la que sí espera la OC del
+    // cliente aunque el Control traiga «-» lleva un ajuste `ordenCompra: null`.
+    if (f.ordenCompra === OC_GUION) {
+      hallazgos.push(
+        informativo(
+          "oc-guion",
+          `${ref} v${f.version}`,
+          `OC «-»: ${f.estatus} sin número de OC; se conserva el «-»`,
+        ),
       );
     }
 

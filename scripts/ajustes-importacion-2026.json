@@ -40,8 +40,7 @@
       "anio": 2026,
       "version": 0,
       "estatus": "ASIGNADA",
-      "ordenCompra": null,
-      "motivo": "Trabajo ejecutado; OC pendiente del cliente. En el Excel sigue ENVIADA hasta que llegue la OC."
+      "motivo": "Facturada y pagada el 28/09/2026 sin número de OC (PFCOP-A242). En el Excel sigue ENVIADA; su OC «-» se conserva como en las demás pagadas."
     },
     {
       "cotizacion": 178,

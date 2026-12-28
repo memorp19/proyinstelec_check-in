@@ -30,6 +30,7 @@ import { LibroExcel, texto, fechaDeSerial } from "../apps/web/src/lib/excel";
 import {
   abortarEnsayo,
   aplicarAjustes,
+  guionSoloEnAsignadas,
   borrarAnio,
   esViolacionDeFk,
   esFilaCargable,
@@ -222,6 +223,8 @@ async function main() {
     JSON.parse(readFileSync("scripts/ajustes-importacion-2026.json", "utf-8")),
   );
   const ajustados = aplicarAjustes(filas, lectura.ajustes);
+  // Con el estatus ya ajustado: el «-» solo se queda en las ASIGNADA.
+  guionSoloEnAsignadas(filas);
 
   const alias: Record<string, string> = JSON.parse(
     readFileSync("scripts/alias-clientes.json", "utf-8"),
