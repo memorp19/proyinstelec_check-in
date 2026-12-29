@@ -556,6 +556,27 @@ describe("cambiar la moneda de los gastos no mueve ningún monto", () => {
     ]);
   });
 
+  it("un gasto que ya estaba en la moneda nueva queda igual y deja de convertirse", () => {
+    const a = conGastos();
+    const { armado } = cambiarMonedaDeGastos(a, "USD");
+    expect(armado.gastos[1]).toEqual(a.gastos[1]);
+    expect(calcularCotizacion(entradaDeArmado(armado)).gastos[1].importe).toBe(100);
+  });
+
+  it("un reparto a mano en 0 se limpia sin aparecer en el aviso", () => {
+    const a = conGastos();
+    const aMano = {
+      ...a,
+      gastos: [gasto("G2", 100, "USD")],
+      partidas: [{ ...a.partidas[0], gastoManual: 0 }, { ...a.partidas[1], gastoManual: 50 }],
+    };
+    const { armado, avisos } = cambiarMonedaDeGastos(aMano, "USD");
+    expect(armado.partidas.map((p) => p.gastoManual)).toEqual([null, null]);
+    expect(avisos).toEqual([
+      "Los gastos pasaron de MXN a USD: se borró lo repartido a mano («Partida 2»: 50.00 MXN). Vuelve a capturarlo en USD.",
+    ]);
+  });
+
   it("elegir la misma moneda no toca nada", () => {
     const a = { ...conGastos(), partidas: conGastos().partidas.map((p) => ({ ...p, gastoManual: 5 })) };
     const r = cambiarMonedaDeGastos(a, "MXN");

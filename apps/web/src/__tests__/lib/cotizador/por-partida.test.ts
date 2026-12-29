@@ -581,7 +581,7 @@ describe("sin tipo de cambio y con reparto a mano", () => {
     expect(de(r, "M1").gastoAsignado).toBe(600);
     expect(r.avisos).toContain(
       "Los gastos están en MXN y no hay tipo de cambio: la partida 1 no recibe gastos generales. " +
-        "Lo que se les repartió a mano quedó fuera.",
+        "Lo que se le repartió a mano quedó fuera.",
     );
   });
 });

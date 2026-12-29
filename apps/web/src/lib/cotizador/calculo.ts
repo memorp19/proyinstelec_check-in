@@ -540,7 +540,7 @@ export function calcularCotizacion(entrada: EntradaCotizacion): ResultadoCotizac
         : reparto !== "MANUAL"
           ? `Se repartieron entre las de ${monedaGastos}.`
           : manualPerdido
-            ? "Lo que se les repartió a mano quedó fuera."
+            ? `Lo que se ${fuera.length === 1 ? "le" : "les"} repartió a mano quedó fuera.`
             : null;
     avisos.push(
       [
