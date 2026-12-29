@@ -41,6 +41,7 @@ import {
   subirArchivoErp,
 } from "./drive-erp";
 import { folioCotizacion, folioOT } from "./folios";
+import { esOcGuion, faltaNumeroDeOc } from "./oc-guion";
 import { notaParaRevisor } from "./nota-revision";
 import { createOT, agregarResponsable, setCarpetaDriveOT } from "./ot";
 import { permisosEfectivos } from "./permisos";
@@ -1042,6 +1043,11 @@ export async function generarOTSinOrdenCompra(params: {
  * se puede aceptar la v0 y levantar una v1 después, y entonces la vigente es
  * otra fila. Escribir en la vigente dejaría la OC en una versión que el cliente
  * nunca aceptó, en silencio.
+ *
+ * Una OC «-» (sin número de OC, del ERP viejo) cuenta como vacía y se
+ * reemplaza: si el cliente emite la OC después, se registra aquí y no por
+ * «Modificar OC», que pide motivo y otro permiso para algo que no es una
+ * corrección.
  */
 export async function registrarOcPosterior(params: {
   numero: number;
@@ -1078,7 +1084,7 @@ export async function registrarOcPosterior(params: {
       `La cotización ${cotPk(params.numero, params.anio)} no tiene una versión ASIGNADA con orden de trabajo`,
     );
   }
-  if (asignada.ordenCompra) {
+  if (!faltaNumeroDeOc(asignada.ordenCompra)) {
     throw new Error(
       `${folioCotizacion(params.numero, params.anio, asignada.version)} ya tiene la orden de compra ${asignada.ordenCompra}`,
     );
@@ -1110,7 +1116,9 @@ export async function registrarOcPosterior(params: {
     accion: "COTIZACION_OC_POSTERIOR",
     usuario: params.usuario,
     referencia: cotPk(params.numero, params.anio),
-    detalle: `OC registrada después de asignar: ${oc} (${folioCotizacion(params.numero, params.anio, asignada.version)}, ${asignada.folioOt})`,
+    // El «-» que se reemplaza queda dicho: sin esto, la bitácora no distingue
+    // una OC que llegó tarde de una que sustituyó al «sin número».
+    detalle: `OC registrada después de asignar: ${oc}${esOcGuion(asignada.ordenCompra) ? " (reemplaza «-»)" : ""} (${folioCotizacion(params.numero, params.anio, asignada.version)}, ${asignada.folioOt})`,
   });
 
   return { version: asignada.version, folioOt: asignada.folioOt, ordenCompra: oc };

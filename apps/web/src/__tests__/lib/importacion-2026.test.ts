@@ -5,15 +5,20 @@ import {
   esFilaCargable,
   leerAjustes,
   esOrdenCompraDoble,
+  ESTATUS_SE_COTIZA_DESPUES,
   leerFilaCotizacion,
+  origenDeOT,
   MAPEO_ESTATUS_OT,
   mapearEstatusOT,
   normalizarRazon,
+  OC_GUION,
+  guionSoloEnAsignadas,
   ordenCompraCruda,
   otRepetidas,
   resolverCliente,
   resolverFolioOT,
   revisarCotizacion,
+  serialDeDia,
   versionesNoAsignadas,
   type Ajuste,
   type FilaCotizacion,
@@ -31,11 +36,16 @@ const n = (valor: string, conFormatoDeFecha = false): Celda => ({
 });
 
 describe("ordenCompraCruda", () => {
-  // El guion es la forma del equipo de decir "no hay OC". Guardarlo como texto
-  // dejaría a cualquiera dudando si es un dato o una marca.
-  it("el guion es ausencia, no un valor", () => {
-    expect(ordenCompraCruda(t("-"))).toBeNull();
+  // El guion llega tal cual; `guionSoloEnAsignadas` decide después.
+  it("el guion llega tal cual", () => {
+    expect(OC_GUION).toBe("-");
+    expect(ordenCompraCruda(t("-"))).toBe("-");
+    expect(ordenCompraCruda(t(" - "))).toBe("-");
+  });
+
+  it("la celda vacía sí es ausencia", () => {
     expect(ordenCompraCruda(t(""))).toBeNull();
+    expect(ordenCompraCruda(t("   "))).toBeNull();
     expect(ordenCompraCruda(undefined)).toBeNull();
   });
 
@@ -146,8 +156,8 @@ describe("leerFilaCotizacion", () => {
     expect(mala.fechaSolicitudCruda).toBe("19/5/0226");
   });
 
-  it("el guion de la OC llega como null", () => {
-    expect(leerFilaCotizacion(11, { ...celdas, N: t("-") })!.ordenCompra).toBeNull();
+  it("el guion de la OC llega tal cual", () => {
+    expect(leerFilaCotizacion(11, { ...celdas, N: t("-") })!.ordenCompra).toBe("-");
   });
 });
 
@@ -450,14 +460,95 @@ describe("revisarCotizacion", () => {
     expect(hs.find((h) => h.tipo === "ot-sin-asignada")!.severidad).toBe("aviso");
   });
 
+  // La 335 del 10 dic: OT directa que regresó a PROCESO para cotizarse después.
+  it("una OT que se cotiza después es informativa, no aviso", () => {
+    const hs = revisarCotizacion(
+      335,
+      2026,
+      [fila({ numero: 335, estatus: "PROCESO", ordenCompra: null, folioOt: "OT335260" })],
+      ESTATUS_COTIZACION,
+    );
+    expect(tipos(hs)).not.toContain("ot-sin-asignada");
+    const h = hs.find((x) => x.tipo === "ot-se-cotiza-despues")!;
+    expect(h.severidad).toBe("informativo");
+    expect(h.mensaje).toContain("OT335260");
+  });
+
+  // La 155: con la OC ingresada y el estatus olvidado. No es «se cotiza
+  // después»; callarlo escondería el error de captura.
+  it("una OT con OC fuera de ASIGNADA sigue siendo aviso y dice que no se carga", () => {
+    const hs = revisarCotizacion(155, 2026, [fila({ numero: 155, estatus: "ENVIADA" })], ESTATUS_COTIZACION);
+    const h = hs.find((x) => x.tipo === "ot-sin-asignada")!;
+    expect(h.severidad).toBe("aviso");
+    expect(h.mensaje).toContain("no se carga");
+    expect(tipos(hs)).not.toContain("ot-se-cotiza-despues");
+  });
+
+  it("una OT en una cotización CANCELADA es aviso aunque no tenga OC", () => {
+    const hs = revisarCotizacion(9, 2026, [fila({ estatus: "CANCELADA", ordenCompra: null })], ESTATUS_COTIZACION);
+    expect(hs.find((x) => x.tipo === "ot-sin-asignada")!.severidad).toBe("aviso");
+  });
+
   it("una ASIGNADA sin orden de compra se reporta", () => {
     const hs = revisarCotizacion(225, 2026, [fila({ ordenCompra: null })], ESTATUS_COTIZACION);
     expect(tipos(hs)).toContain("asignada-sin-oc");
   });
 
+  // Las 21 ASIGNADA de 2026 con «-» se trabajaron sin número de OC: no esperan
+  // nada, así que no son «asignada-sin-oc», pero se enumeran aparte.
+  it("una ASIGNADA con OC «-» se enumera como «oc-guion» y no como espera de OC", () => {
+    const hs = revisarCotizacion(19, 2026, [fila({ ordenCompra: "-" })], ESTATUS_COTIZACION);
+    const h = hs.find((x) => x.tipo === "oc-guion")!;
+    expect(h.severidad).toBe("informativo");
+    expect(h.mensaje).toBe("OC «-»: ASIGNADA sin número de OC; se conserva el «-»");
+    expect(tipos(hs)).not.toContain("asignada-sin-oc");
+    expect(tipos(hs)).not.toContain("oc-doble");
+  });
+
+  it("con una OC real no aparece como «oc-guion»", () => {
+    const hs = revisarCotizacion(9, 2026, [fila()], ESTATUS_COTIZACION);
+    expect(tipos(hs)).not.toContain("oc-guion");
+  });
+
   it("un estatus fuera del catálogo bloquea", () => {
     const hs = revisarCotizacion(9, 2026, [fila({ estatus: "FACTURADA" })], ESTATUS_COTIZACION);
     expect(hs.find((h) => h.tipo === "estatus-desconocido")!.severidad).toBe("bloqueante");
+  });
+});
+
+describe("origenDeOT", () => {
+  const v = (estatus: string, folioOt: string | null = "OT335260", ordenCompra: string | null = null) => ({
+    estatus,
+    folioOt,
+    ordenCompra,
+  });
+
+  // Como siempre: el folio de una ASIGNADA puede venir de Proceso o del
+  // Control de OT aunque Cotizaciones no lo traiga.
+  it("una ASIGNADA carga su OT, con o sin folio en Cotizaciones", () => {
+    expect(origenDeOT(v("ASIGNADA"))).toBe("asignada");
+    expect(origenDeOT(v("ASIGNADA", null, "9140"))).toBe("asignada");
+  });
+
+  it("con OT y sin OC, en cualquier estatus abierto, se cotiza después", () => {
+    for (const estatus of ESTATUS_SE_COTIZA_DESPUES) {
+      expect(origenDeOT(v(estatus)), estatus).toBe("se-cotiza-despues");
+    }
+  });
+
+  it("sin folio de OT no hay OT que cargar", () => {
+    expect(origenDeOT(v("PROCESO", null))).toBeNull();
+  });
+
+  // Con OC es el error de la 155, no este flujo.
+  it("con OC y fuera de ASIGNADA no carga la OT", () => {
+    expect(origenDeOT(v("ENVIADA", "OT155260", "4500123"))).toBeNull();
+  });
+
+  // Una versión descartada no recibe OT, igual que antes.
+  it("NO ASIGNADA y CANCELADA no cargan OT", () => {
+    expect(origenDeOT(v("NO ASIGNADA"))).toBeNull();
+    expect(origenDeOT(v("CANCELADA"))).toBeNull();
   });
 });
 
@@ -548,6 +639,77 @@ describe("leerAjustes", () => {
     expect(leerAjustes({}).hallazgos[0].tipo).toBe("ajustes-ilegibles");
     expect(leerAjustes(null).hallazgos[0].tipo).toBe("ajustes-ilegibles");
   });
+
+  // El caso de la 307 y la 308 v0: solo la fecha, sin tocar el estatus.
+  it("acepta un ajuste que solo trae fecha de solicitud", () => {
+    const r = leerAjustes({
+      ajustes: [{ cotizacion: 307, anio: 2026, version: 0, fechaSolicitud: "2026-11-18", motivo: "Carpeta y ACT del 18 nov." }],
+    });
+    expect(r.hallazgos).toEqual([]);
+    expect(r.ajustes[0].fechaSolicitud).toBe("2026-11-18");
+  });
+
+  // Una fecha mal escrita que pasara en silencio cargaría otro día, o ninguno.
+  it("bloquea una fecha de solicitud que no es AAAA-MM-DD real y en rango", () => {
+    for (const fechaSolicitud of ["18/11/2026", "2026-11-31", "2026-02-29", "2019-11-18", "2026-1-8", 46344, null, ""]) {
+      const r = leerAjustes({ ajustes: [{ ...bueno, fechaSolicitud }] });
+      expect(r.ajustes, String(fechaSolicitud)).toEqual([]);
+      expect(r.hallazgos[0].tipo).toBe("ajuste-invalido");
+      expect(r.hallazgos[0].severidad).toBe("bloqueante");
+      expect(r.hallazgos[0].mensaje).toContain("fechaSolicitud");
+    }
+  });
+});
+
+describe("guionSoloEnAsignadas", () => {
+  const f = (estatus: string, ordenCompra: string | null, folioOt: string | null = "OT001260") =>
+    ({ numero: 1, anio: 2026, version: 0, estatus, ordenCompra, folioOt }) as FilaCotizacion;
+
+  it("en una ASIGNADA el «-» se conserva", () => {
+    const filas = [f("ASIGNADA", "-")];
+    guionSoloEnAsignadas(filas);
+    expect(filas[0].ordenCompra).toBe("-");
+  });
+
+  // Fuera de ASIGNADA solo puede decir «todavía no hay OC»: con OT, sigue
+  // cargando como «se cotiza después», igual que antes de conservar el «-».
+  it("fuera de ASIGNADA el «-» pasa a NULL, y una con OT carga como se cotiza después", () => {
+    for (const estatus of ESTATUS_SE_COTIZA_DESPUES) {
+      const filas = [f(estatus, "-")];
+      guionSoloEnAsignadas(filas);
+      expect(filas[0].ordenCompra, estatus).toBeNull();
+      expect(origenDeOT(filas[0]), estatus).toBe("se-cotiza-despues");
+    }
+  });
+
+  it("no toca las OC reales ni las vacías", () => {
+    const filas = [f("ENVIADA", "4501"), f("PROCESO", null), f("ASIGNADA", "SIN OC · aprobada 11-12-2026")];
+    guionSoloEnAsignadas(filas);
+    expect(filas.map((x) => x.ordenCompra)).toEqual(["4501", null, "SIN OC · aprobada 11-12-2026"]);
+  });
+
+  // La 254: ENVIADA en el Control, ASIGNADA por su ajuste. El orden importa.
+  it("después de un ajuste que la pasa a ASIGNADA, el «-» se conserva", () => {
+    const filas = [f("ENVIADA", "-")];
+    aplicarAjustes(filas, [{ cotizacion: 1, anio: 2026, version: 0, estatus: "ASIGNADA", motivo: "pagada sin OC" }]);
+    guionSoloEnAsignadas(filas);
+    expect(filas[0].ordenCompra).toBe("-");
+  });
+});
+
+describe("serialDeDia", () => {
+  it("da el serial de Excel del día", () => {
+    expect(serialDeDia("2026-11-18")).toBe(46344);
+    expect(serialDeDia("2023-01-01")).toBe(44927);
+    expect(serialDeDia("2030-12-31")).toBe(47848);
+    expect(serialDeDia("2028-02-29")).toBe(46812);
+  });
+
+  it("rechaza lo que no es una fecha real o cae fuera del rango", () => {
+    for (const x of ["2026-02-30", "2026-13-01", "2022-12-31", "2031-01-01", "2026-11-18T10:00", "hoy"]) {
+      expect(serialDeDia(x), x).toBeNull();
+    }
+  });
 });
 
 describe("aplicarAjustes", () => {
@@ -592,9 +754,19 @@ describe("aplicarAjustes", () => {
     expect(r.hallazgos).toEqual([]);
   });
 
-  it("el guion del Excel ya era null, asi que la OC no cuenta como cambio", () => {
+  it("una OC que ya era null no cuenta como cambio", () => {
     const r = aplicarAjustes([fila()], [ajuste({ ordenCompra: null })]);
     expect(r.aplicados[0].cambios).toEqual(["estatus ENVIADA → ASIGNADA"]);
+  });
+
+  // 232 v0: el Control trae «-», pero el trabajo espera la OC del cliente.
+  it("el ajuste ordenCompra null quita el «-» de una OT que espera su OC", () => {
+    const f = fila({ numero: 232, folio: "PCOTOP-232-2026", ordenCompra: "-" });
+    const r = aplicarAjustes([f], [ajuste({ cotizacion: 232, ordenCompra: null })]);
+    expect(f.ordenCompra).toBeNull();
+    expect(f.estatus).toBe("ASIGNADA");
+    expect(r.aplicados[0].cambios).toEqual(["estatus ENVIADA → ASIGNADA", "OC - → (ninguna)"]);
+    expect(origenDeOT(f)).toBe("asignada");
   });
 
   it("quitar la OC se reporta con palabras, no con null", () => {
@@ -677,6 +849,71 @@ describe("aplicarAjustes", () => {
     expect(r.aplicados).toEqual([]);
     expect(r.hallazgos).toEqual([]);
     expect(r.equivalencias.size).toBe(0);
+  });
+
+  describe("fecha de solicitud", () => {
+    const sinFecha = () =>
+      fila({ numero: 307, estatus: "PROCESO", fechaSolicitud: null, fechaSolicitudCruda: "" });
+    const deFecha = (p: Partial<Ajuste> = {}) =>
+      ajuste({ cotizacion: 307, estatus: undefined, fechaSolicitud: "2026-11-18", ...p });
+
+    it("llena la fecha vacía con el serial del día y lo reporta", () => {
+      const f = sinFecha();
+      const r = aplicarAjustes([f], [deFecha()]);
+
+      expect(f.fechaSolicitud).toBe(46344);
+      expect(f.estatus).toBe("PROCESO");
+      expect(r.aplicados[0].cambios).toEqual(["fecha de solicitud (vacía) → 2026-11-18"]);
+      expect(r.hallazgos).toEqual([]);
+    });
+
+    it("también cubre una fecha capturada como texto, y dice cuál era", () => {
+      const f = fila({ numero: 307, fechaSolicitud: null, fechaSolicitudCruda: "18 nov" });
+      const r = aplicarAjustes([f], [deFecha()]);
+      expect(f.fechaSolicitud).toBe(46344);
+      expect(r.aplicados[0].cambios).toEqual(['fecha de solicitud "18 nov" → 2026-11-18']);
+    });
+
+    // Cuando Eduardo la capture en el Control, la entrada sobra: avisa y no
+    // cuenta la hora que trae la celda.
+    it("si el Control ya trae ese día, la entrada sobra", () => {
+      const f = fila({ numero: 307, fechaSolicitud: 46344.52, fechaSolicitudCruda: "46344.52" });
+      const r = aplicarAjustes([f], [deFecha()]);
+
+      expect(f.fechaSolicitud).toBe(46344.52);
+      expect(r.aplicados).toEqual([]);
+      expect(r.hallazgos.map((h) => h.tipo)).toEqual(["ajuste-innecesario"]);
+    });
+
+    // La fecha va en el Control; pisarla escondería la discrepancia.
+    it("nunca pisa otra fecha del Control: manda el Control y avisa", () => {
+      const f = fila({ numero: 307, fechaSolicitud: 46343.5, fechaSolicitudCruda: "46343.5" });
+      const r = aplicarAjustes([f], [deFecha()]);
+
+      expect(f.fechaSolicitud).toBe(46343.5);
+      expect(r.aplicados).toEqual([]);
+      expect(r.hallazgos).toHaveLength(1);
+      expect(r.hallazgos[0]).toMatchObject({ tipo: "ajuste-fecha-distinta", severidad: "aviso", referencia: "307-2026 v0" });
+      expect(r.hallazgos[0].mensaje).toContain("2026-11-17");
+      expect(r.hallazgos[0].mensaje).toContain("2026-11-18");
+    });
+
+    it("con otro cambio en la misma entrada, ese sí se aplica", () => {
+      const f = fila({ numero: 307, fechaSolicitud: 46343.5, fechaSolicitudCruda: "46343.5" });
+      const r = aplicarAjustes([f], [deFecha({ estatus: "ASIGNADA" })]);
+
+      expect(f.estatus).toBe("ASIGNADA");
+      expect(r.aplicados[0].cambios).toEqual(["estatus ENVIADA → ASIGNADA"]);
+      expect(r.hallazgos.map((h) => h.tipo)).toEqual(["ajuste-fecha-distinta"]);
+    });
+
+    it("una fecha ilegible que no pasó por leerAjustes bloquea", () => {
+      const f = sinFecha();
+      const r = aplicarAjustes([f], [deFecha({ fechaSolicitud: "2026-02-30" })]);
+
+      expect(f.fechaSolicitud).toBeNull();
+      expect(r.hallazgos.map((h) => [h.tipo, h.severidad])).toEqual([["ajuste-invalido", "bloqueante"]]);
+    });
   });
 });
 

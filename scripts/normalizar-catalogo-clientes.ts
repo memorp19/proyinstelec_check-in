@@ -40,7 +40,7 @@ import {
   type FilaNormalizable,
   type PlanDeLimpieza,
 } from "../apps/web/src/lib/normalizacion-catalogo";
-import { ejecutarLote, leerBanderas, opcion, verificarDestino } from "./guardas";
+import { destinoSugerido, ejecutarLote, leerBanderas, opcion, verificarDestino } from "./guardas";
 
 config({ path: "apps/web/.env.local" });
 
@@ -154,7 +154,7 @@ async function main() {
   }
 
   if (!banderas.escribe) {
-    console.log(`\n👀  Solo reporte. Para escribir: --aplicar --destino=${HOST}\n`);
+    console.log(`\n👀  Solo reporte. Para escribir: --aplicar --destino=${destinoSugerido(HOST)}\n`);
     return;
   }
 

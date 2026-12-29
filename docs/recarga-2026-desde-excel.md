@@ -150,8 +150,15 @@ no están en ningún Excel, salen de buscar la carpeta en Drive.
 
 El importador tampoco escribe `monto_mxn`, `monto_usd` ni `fecha_envio`. Los
 montos se capturan al elaborar la cotización y no están en el Control de
-Cotizaciones; la fecha de envío real tampoco. Se capturan desde la app conforme
-se usen.
+Cotizaciones; la fecha de envío real tampoco.
+
+Dos cargas van **después** de esta, y hay que repetirlas cada vez que se recarga
+con `--limpiar`, porque la recarga borra lo que dejaron:
+
+- `pnpm envios:importar`: la fecha de envío, desde Log Envios del Histórico.
+- `pnpm responsables:importar`: los responsables de cada OT, desde
+  OT_Responsables del catálogo del Apps Script. Ojo: `--limpiar` borra también
+  los responsables que se capturaron en el ERP.
 
 ### Las guardas
 
@@ -159,6 +166,23 @@ se usen.
 el script imprime.** `DATABASE_URL` apunta a lo que tenga el `.env.local` de
 quien ejecuta, y esto borra y recarga un año entero: teclear el host es la
 confirmación de que quien corre el comando sabe dónde está parado.
+
+**Si la base no se llama `neondb`, `--destino` lleva también la base:**
+`--destino=<host>/<base>`. Una rama de Neon puede tener varias bases con el
+mismo host (recarga-2026 tiene `neondb` y el ensayo del corte otra), y el host
+solo no dice en cuál se va a borrar el año. El script imprime al arrancar
+`🔌 Base: <host> · base «<base>»`, y al terminar un reporte sugiere el
+`--destino` exacto. Si tu `DATABASE_URL` usa otro nombre de base (el ejemplo de
+`.env.example` usa `proyinstelec`), lo escribes siempre.
+
+**`PRODUCTION_DATABASE_HOST` es obligatoria para escribir.** Sin ella la guarda
+de producción no puede comprobar nada, y el script se detiene en vez de callarlo.
+Reconoce producción aunque la variable traiga el host directo y la conexión el
+del pooler (`-pooler`), o al revés.
+
+Estas guardas son las de `scripts/guardas.ts`, las mismas de los demás scripts
+que escriben (`catalogo:importar`, `clientes:importar`, `envios:importar`,
+`responsables:importar`, …).
 
 **`--clientes-nuevos=N` también es obligatorio para escribir.** Es el número que
 ya salió en el reporte. Teclearlo convierte un aviso fácil de pasar por alto en
@@ -225,6 +249,16 @@ que `Co0001/150/26/255492` es **una sola** OC con diagonales dentro.
 se adivina: esa OT no se carga, porque cargarla con un estatus inventado la
 dejaría inmovilizable desde la app.
 
+**OT que se cotizan después.** Además de las de versiones ASIGNADA, se carga la
+OT de una versión en PROCESO, DEPENDIENTE, REVISION o ENVIADA si el Control de
+Cotizaciones trae su folio **y no tiene OC**. Es el flujo del Apps Script de dic
+2026: OT directa primero y la cotización al terminar el servicio (335, 336 y
+337). La cotización entra en su estatus, con `folio_ot`, y el reporte lo enumera
+como informativo `ot-se-cotiza-despues`. Con OC y fuera de ASIGNADA no es este
+flujo, sino el error de la 155 (OC ingresada y estatus olvidado): sigue siendo
+el aviso `ot-sin-asignada` y la OT no se carga. La verificación final comprueba
+que cada OT quedó en la base, colgando de su versión.
+
 **Responsables de OT.** Vacíos. No hay fuente: ninguno de los tres Excel los
 trae, y `ot_responsables` estaba vacía también en la carga anterior.
 
@@ -273,11 +307,12 @@ Excel dice la verdad para su propio uso y aun así el ERP necesita otra cosa. Se
 lee después de los Excel y antes de que ninguna regla mire las filas.
 
 Cada entrada identifica la fila con `cotizacion`, `anio` y `version`, cambia
-solo los campos que nombra (`estatus`, `ordenCompra`, `folioOt`) y lleva un
+solo los campos que nombra (`estatus`, `ordenCompra`, `folioOt` y, como puente,
+`fechaSolicitud`) y lleva un
 `motivo` **obligatorio** — es lo que se revisa en el PR; sin él esto sería una
 lista de excepciones sin dueño.
 
-Las cuatro entradas actuales son de dos clases:
+Las cuatro entradas de estatus y OT son de dos clases:
 
 - **224, 232 y 254** pasan a `ASIGNADA` sin OC. El trabajo se ejecutó y la orden
   de compra del cliente no ha llegado; en el control siguen en `ENVIADA` hasta
@@ -288,6 +323,16 @@ Las cuatro entradas actuales son de dos clases:
   `equivalenciaOt`. Sin ella, la validación cruzada vería una discrepancia y el
   estatus de la OT se perdería, porque el Control de OT no tiene fila para la
   v2. La v0 y la v1 quedan `NO ASIGNADA` por la regla normal.
+
+**Excepción temporal: `fechaSolicitud`.** Una fecha de solicitud vacía *es* un
+error de captura, y su lugar es el Control. Pero la columna es NOT NULL y bloquea
+la carga entera, así que un ajuste puede llenarla (`"fechaSolicitud":
+"AAAA-MM-DD"`) para que el ensayo siga mientras se captura allá. Es un puente con
+reglas propias: el motivo lleva la evidencia de la fecha; **solo llena una fecha
+vacía** (o escrita como texto) y **nunca pisa** la que el Control sí trae. Si el
+Control trae el mismo día, avisa que la entrada sobra; si trae otro, se carga la
+del Control y avisa (`ajuste-fecha-distinta`). Así entraron la 307 v0 y la 308
+v0 en diciembre de 2026.
 
 Un ajuste que apunta a una fila inexistente, o que ya no cambia nada, **avisa y
 no se aplica**: quiere decir que el Excel ya se corrigió y la entrada sobra. No

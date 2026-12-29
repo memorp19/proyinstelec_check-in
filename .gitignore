@@ -62,3 +62,10 @@ llaves/
 # empresa y los ids de Drive. Se exporta a mano cuando hace falta revisarlo
 # y se deja FUERA del repo; las pruebas lo leen por ERP_PLANTILLA_JSON.
 plantilla-cotizacion*.json
+
+# Los --reporte= de los importadores traen correos, razones sociales y
+# folios reales. Van fuera del repo; esto cubre el que alguien deje en la
+# raíz por descuido. Un JSON de configuración nuevo en la raíz necesita su
+# excepción aquí, como package.json.
+/*.json
+!/package.json

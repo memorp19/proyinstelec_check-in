@@ -25,6 +25,8 @@
     "catalogo:importar": "tsx scripts/importar-catalogo-2026.ts",
     "clientes:importar": "tsx scripts/importar-clientes.ts",
     "clientes:normalizar": "tsx scripts/normalizar-catalogo-clientes.ts",
+    "envios:importar": "tsx scripts/importar-envios.ts",
+    "responsables:importar": "tsx scripts/importar-responsables-ot.ts",
     "prueba:068": "tsx scripts/prueba-068.ts"
   },
   "devDependencies": {

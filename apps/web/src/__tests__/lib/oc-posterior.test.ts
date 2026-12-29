@@ -107,6 +107,46 @@ describe("registrarOcPosterior", () => {
     expect(db.metodos()).not.toContain("batch");
   });
 
+  // El «-» del ERP viejo es «sin número de OC»: cuando el cliente emite la OC,
+  // se registra encima, sin el permiso ni el motivo de «Modificar OC».
+  it("una OC «-» cuenta como vacía: la reemplaza en las dos tablas", async () => {
+    const db = usarDb([[{ version: 0, folioOt: "OT249260", ordenCompra: "-" }], []]);
+
+    const r = await registrarOcPosterior({
+      numero: 249,
+      anio: 2026,
+      ordenCompra: "4501199999",
+      usuario: "ana@x.mx",
+    });
+
+    expect(r).toEqual({ version: 0, folioOt: "OT249260", ordenCompra: "4501199999" });
+    expect(db.metodos()).toContain("batch");
+    const sets = db.llamadas.filter((l) => l.metodo === "set").map((l) => l.args[0]);
+    expect(sets).toHaveLength(2);
+    for (const s of sets) expect((s as Record<string, unknown>).ordenCompra).toBe("4501199999");
+  });
+
+  it("la bitácora dice que reemplazó el «-»; con OC vacía no lo dice", async () => {
+    usarDb([[{ version: 0, folioOt: "OT249260", ordenCompra: " - " }], []]);
+    await registrarOcPosterior({ numero: 249, anio: 2026, ordenCompra: "4501199999", usuario: "ana@x.mx" });
+    expect(vi.mocked(registrarBitacora).mock.calls[0][0].detalle).toContain("reemplaza «-»");
+
+    vi.mocked(registrarBitacora).mockClear();
+    usarDb([[ASIGNADA], []]);
+    await registrarOcPosterior({ numero: 224, anio: 2026, ordenCompra: "4501122596", usuario: "ana@x.mx" });
+    expect(vi.mocked(registrarBitacora).mock.calls[0][0].detalle).not.toContain("«-»");
+  });
+
+  // Solo el «-» exacto: un número que lleva guiones es una OC real.
+  it("una OC con guiones que no es «-» sigue sin sobrescribirse", async () => {
+    const db = usarDb([[{ version: 1, folioOt: "OT224261", ordenCompra: "4501-22" }]]);
+
+    await expect(
+      registrarOcPosterior({ numero: 224, anio: 2026, ordenCompra: "9140", usuario: "ana@x.mx" }),
+    ).rejects.toThrow("ya tiene la orden de compra 4501-22");
+    expect(db.metodos()).not.toContain("batch");
+  });
+
   it("una OC vacía o de solo espacios se rechaza antes de tocar la base", async () => {
     const db = usarDb([[ASIGNADA], []]);
 

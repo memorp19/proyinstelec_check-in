@@ -16,8 +16,9 @@
  * - El **estatus de la OT** es la excepción: esa columna solo existe en el
  *   Control de Órdenes de Trabajo.
  */
-import { type Celda, texto } from "./excel";
+import { type Celda, fechaDeSerial, texto } from "./excel";
 import { folioCotizacion, folioOT } from "./folios";
+import { OC_GUION } from "./oc-guion";
 
 // ── Hallazgos ─────────────────────────────────────────────────────────────────
 
@@ -199,11 +200,41 @@ export interface Ajuste {
    * validación cruzada no encontraría la OT y su estatus se perdería.
    */
   equivalenciaOt?: string;
+  /**
+   * Fecha de solicitud `AAAA-MM-DD` para una fila que la trae vacía.
+   *
+   * Es un puente, no una corrección: la fecha se captura en el Control, y esto
+   * existe para que el ensayo no se detenga mientras tanto (307 y 308 v0, dic
+   * 2026, con la evidencia en el motivo). Por eso **nunca pisa** una fecha que
+   * el Control sí trae: si las dos difieren, manda el Control y se avisa.
+   */
+  fechaSolicitud?: string;
   motivo: string;
 }
 
 /** Los campos que un ajuste puede cambiar, para validar que cambie alguno. */
-const CAMPOS_AJUSTABLES = ["estatus", "ordenCompra", "folioOt"] as const;
+const CAMPOS_AJUSTABLES = ["estatus", "ordenCompra", "folioOt", "fechaSolicitud"] as const;
+
+/**
+ * `AAAA-MM-DD` → serial de Excel del día, o null si no es una fecha real o cae
+ * fuera del rango que se acepta en las celdas.
+ *
+ * `Date.UTC` convierte un 30 de febrero en 2 de marzo sin quejarse; la vuelta
+ * de comprobación lo rechaza, porque esa fecha nadie la escribió.
+ */
+export function serialDeDia(iso: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return null;
+  const [anio, mes, dia] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const ms = Date.UTC(anio, mes - 1, dia);
+  const f = new Date(ms);
+  if (f.getUTCFullYear() !== anio || f.getUTCMonth() !== mes - 1 || f.getUTCDate() !== dia) {
+    return null;
+  }
+  // 25 569 es el serial del 1970-01-01, el cero de Date.
+  const serial = ms / 86_400_000 + 25_569;
+  return serial >= SERIAL_MINIMO && serial <= SERIAL_MAXIMO ? serial : null;
+}
 
 export interface LecturaAjustes {
   ajustes: Ajuste[];
@@ -259,6 +290,17 @@ export function leerAjustes(crudo: unknown): LecturaAjustes {
       return;
     }
     vistos.add(clave);
+
+    if ("fechaSolicitud" in a && (typeof a.fechaSolicitud !== "string" || serialDeDia(a.fechaSolicitud) === null)) {
+      hallazgos.push(
+        bloqueante(
+          "ajuste-invalido",
+          clave,
+          `"fechaSolicitud" debe ser una fecha real AAAA-MM-DD entre 2023 y 2030 (dice ${JSON.stringify(a.fechaSolicitud)})`,
+        ),
+      );
+      return;
+    }
 
     const cambia = CAMPOS_AJUSTABLES.some((k) => k in a);
     if (!cambia && !("equivalenciaOt" in a)) {
@@ -337,14 +379,44 @@ export function aplicarAjustes(filas: FilaCotizacion[], ajustes: Ajuste[]): Apli
       cambios.push(`en los controles aparece como ${a.equivalenciaOt}`);
     }
 
+    let avisado = false;
+    if (a.fechaSolicitud !== undefined) {
+      const serial = serialDeDia(a.fechaSolicitud);
+      if (serial === null) {
+        // leerAjustes ya lo filtra; esto cubre a quien llame sin pasar por ahí.
+        hallazgos.push(bloqueante("ajuste-invalido", ref, `"fechaSolicitud" ilegible: ${a.fechaSolicitud}`));
+        avisado = true;
+      } else if (fila.fechaSolicitud === null) {
+        const antes = fila.fechaSolicitudCruda ? `"${fila.fechaSolicitudCruda}"` : "(vacía)";
+        cambios.push(`fecha de solicitud ${antes} → ${a.fechaSolicitud}`);
+        fila.fechaSolicitud = serial;
+      } else if (Math.trunc(fila.fechaSolicitud) !== serial) {
+        // La fecha se captura en el Control; el ajuste solo cubre el hueco. Si
+        // el Control ya trae otra, alguien la capturó a propósito y es la que
+        // se carga: pisarla escondería justo la discrepancia que hay que ver.
+        const enControl = fechaDeSerial(fila.fechaSolicitud).toISOString().slice(0, 10);
+        hallazgos.push(
+          aviso(
+            "ajuste-fecha-distinta",
+            ref,
+            `El Control ya trae fecha de solicitud ${enControl} y el ajuste dice ${a.fechaSolicitud}; ` +
+              "se carga la del Control. Revisa cuál es la buena y quita la entrada",
+          ),
+        );
+        avisado = true;
+      }
+    }
+
     if (cambios.length === 0) {
-      hallazgos.push(
-        aviso(
-          "ajuste-innecesario",
-          ref,
-          "La fila ya está como pide el ajuste; probablemente el Excel ya se corrigió y la entrada sobra",
-        ),
-      );
+      if (!avisado) {
+        hallazgos.push(
+          aviso(
+            "ajuste-innecesario",
+            ref,
+            "La fila ya está como pide el ajuste; probablemente el Excel ya se corrigió y la entrada sobra",
+          ),
+        );
+      }
       continue;
     }
 
@@ -357,18 +429,48 @@ export function aplicarAjustes(filas: FilaCotizacion[], ajustes: Ajuste[]): Apli
 // ── Orden de compra ───────────────────────────────────────────────────────────
 
 /**
- * La OC tal como está capturada, o null.
+ * La OC tal como está capturada, o null si la celda está vacía.
  *
- * El guion es la forma del equipo de decir "no hay OC"; se guarda como NULL y
- * no como el texto "-", que después nadie sabría si es un dato o una marca.
+ * El guion llega tal cual; qué se hace con él lo decide
+ * `guionSoloEnAsignadas`, después de los ajustes.
  *
  * Nunca se interpreta como número ni como fecha: hay OC que son `78627`, otras
  * `MEX01-0000230798` y otras `Co0001/150/26/255492`. Es un identificador.
  */
 export function ordenCompraCruda(celda: Celda | undefined): string | null {
   const v = texto(celda);
-  if (!v || v === "-") return null;
-  return v;
+  return v || null;
+}
+
+/**
+ * El «-» del Control: **sin número de OC**, capturado a mano.
+ *
+ * No es «no se cotiza» (decisión del 28 dic). En 2026 hay 22, y 21 se
+ * facturaron sin número de OC (Control de Proceso); la mayoría son de
+ * clientes que no la emiten. El Apps Script, al leer, lo trata como celda
+ * vacía. La OT sin cotización (garantía, cortesía) tiene su propia marca en el
+ * ERP, distinta de esta.
+ *
+ * La constante vive en `oc-guion.ts`, que también usan el registro de la OC
+ * posterior y la pantalla; aquí se reexporta para el importador.
+ */
+export { OC_GUION };
+
+/**
+ * Deja el «-» solo en las versiones ASIGNADA; en las demás pasa a NULL.
+ *
+ * En una ASIGNADA dice «se trabajó, y se factura, sin número de OC», y se
+ * conserva: como NULL parecería que espera la OC del cliente, y 21 de las 22
+ * ya se cobraron. Fuera de ASIGNADA solo puede decir «todavía no hay OC», que
+ * en el ERP es NULL; así una con OT sigue cargando como «se cotiza después».
+ *
+ * Va **después** de los ajustes: la 254 v0 es ENVIADA en el Control y su
+ * ajuste la pasa a ASIGNADA, así que conserva su «-».
+ */
+export function guionSoloEnAsignadas(filas: FilaCotizacion[]): void {
+  for (const f of filas) {
+    if (f.ordenCompra === OC_GUION && f.estatus !== "ASIGNADA") f.ordenCompra = null;
+  }
 }
 
 /**
@@ -518,6 +620,57 @@ export function mapearEstatusOT(crudo: string, referencia: string): EstatusOTRes
       ),
     ],
   };
+}
+
+// ── OT antes que la cotización ────────────────────────────────────────────────
+
+/**
+ * Estatus en los que una cotización puede traer ya su OT sin estar ASIGNADA.
+ *
+ * Es el flujo «se cotiza después» del Apps Script (dic 2026): el trabajo
+ * arranca con una OT directa y la cotización se elabora al terminar, porque el
+ * tabulador sale del servicio. La 335, la 336 y la 337 pasaron de ASIGNADA con
+ * OC «-» a PROCESO sin OC, conservando su OT. Decisión de Eduardo (14 dic): en
+ * el ERP la cotización sigue su flujo con la OT ya puesta, y al llegar la OC
+ * se liga a esa OT.
+ */
+export const ESTATUS_SE_COTIZA_DESPUES = [
+  "PROCESO",
+  "DEPENDIENTE PROVEEDOR",
+  "DEPENDIENTE CLIENTE",
+  "REVISION",
+  "ENVIADA",
+] as const;
+
+export type OrigenOT = "asignada" | "se-cotiza-despues";
+
+/**
+ * ¿Esta versión carga su OT, y por qué?
+ *
+ * - ASIGNADA: como siempre. El folio puede venir de cualquiera de los tres
+ *   controles; lo decide `resolverFolioOT`.
+ * - «Se cotiza después»: solo con el folio escrito en el Control de
+ *   Cotizaciones, **y sin OC**. La OC es lo que separa este flujo del error de
+ *   captura de la 155: con la OC ingresada y el estatus olvidado en ENVIADA, la
+ *   versión debía estar ASIGNADA, y cargarla como «se cotiza después» callaría
+ *   ese error. Ese caso sigue siendo el aviso `ot-sin-asignada`.
+ *
+ * `estatus` es el final: una versión que queda NO ASIGNADA no carga OT.
+ */
+export function origenDeOT(v: {
+  estatus: string;
+  folioOt: string | null;
+  ordenCompra: string | null;
+}): OrigenOT | null {
+  if (v.estatus === "ASIGNADA") return "asignada";
+  if (
+    v.folioOt &&
+    !v.ordenCompra &&
+    (ESTATUS_SE_COTIZA_DESPUES as readonly string[]).includes(v.estatus)
+  ) {
+    return "se-cotiza-despues";
+  }
+  return null;
 }
 
 // ── NO ASIGNADA ───────────────────────────────────────────────────────────────
@@ -766,10 +919,22 @@ export interface ClienteEscribible {
   createdBy: string;
 }
 
+/**
+ * El alta de una empresa, solo si no hay otra con la misma razón normalizada.
+ *
+ * Antes llevaba `ON CONFLICT DO NOTHING`, que no protegía de nada: el único
+ * índice único es la llave primaria, y el `id` es un UUID recién generado.
+ * `clientes_norm_idx` no es único, así que la guarda va en la sentencia.
+ *
+ * Si se salta, las cotizaciones del mismo lote citan un `cliente_id` que no
+ * existe: la llave foránea revienta y el lote entero revierte. Mejor eso que
+ * un catálogo con la misma empresa dos veces. Igual que en
+ * `importacion-clientes.ts`, no cierra dos cargas simultáneas.
+ */
 export function insertarCliente<T>(sql: ConsultaSql<T>, c: ClienteEscribible): T {
   return sql`INSERT INTO clientes (id, razon_social, razon_normalizada, created_by)
-     VALUES (${c.id}, ${c.razonSocial}, ${c.razonNormalizada}, ${c.createdBy})
-     ON CONFLICT DO NOTHING`;
+     SELECT ${c.id}, ${c.razonSocial}, ${c.razonNormalizada}, ${c.createdBy}
+     WHERE NOT EXISTS (SELECT 1 FROM clientes WHERE razon_normalizada = ${c.razonNormalizada})`;
 }
 
 export interface BitacoraEscribible {
@@ -893,13 +1058,23 @@ export function revisarCotizacion(
       );
     }
 
-    // La OT nace al aceptar la cotización. Una OT en otro estatus significa que
-    // el trabajo arrancó sin que el estatus lo refleje — salvo que la versión
-    // vaya a quedar descartada, en cuyo caso su OT no se escribe y no hay nada
-    // que avisar.
+    // La OT nace al aceptar la cotización, salvo en «se cotiza después», que se
+    // carga y solo se enumera. Cualquier otra OT fuera de ASIGNADA es un
+    // estatus que no refleja el trabajo — salvo que la versión vaya a quedar
+    // descartada, en cuyo caso su OT no se escribe y no hay nada que avisar.
     if (f.folioOt && f.estatus !== "ASIGNADA" && !descartadas.includes(f.version)) {
       hallazgos.push(
-        aviso("ot-sin-asignada", `${ref} v${f.version}`, `Tiene OT ${f.folioOt} pero está en ${f.estatus}`),
+        origenDeOT(f) === "se-cotiza-despues"
+          ? informativo(
+              "ot-se-cotiza-despues",
+              `${ref} v${f.version}`,
+              `OT ${f.folioOt} abierta antes que la cotización: se carga la OT y la cotización queda en ${f.estatus}, sin OC`,
+            )
+          : aviso(
+              "ot-sin-asignada",
+              `${ref} v${f.version}`,
+              `Tiene OT ${f.folioOt} pero está en ${f.estatus}; la OT no se carga`,
+            ),
       );
     }
 
@@ -908,6 +1083,19 @@ export function revisarCotizacion(
     if (f.estatus === "ASIGNADA" && !f.ordenCompra) {
       hallazgos.push(
         informativo("asignada-sin-oc", `${ref} v${f.version}`, "ASIGNADA sin orden de compra todavía"),
+      );
+    }
+
+    // Tampoco es un problema: se trabajó sin número de OC. Se enumeran aparte
+    // de «asignada-sin-oc» porque no esperan nada; la que sí espera la OC del
+    // cliente aunque el Control traiga «-» lleva un ajuste `ordenCompra: null`.
+    if (f.ordenCompra === OC_GUION) {
+      hallazgos.push(
+        informativo(
+          "oc-guion",
+          `${ref} v${f.version}`,
+          `OC «-»: ${f.estatus} sin número de OC; se conserva el «-»`,
+        ),
       );
     }
 
