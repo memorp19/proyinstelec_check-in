@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { faltaNumeroDeOc } from "@/src/lib/oc-guion";
 import {
   IconoBote,
   IconoCalculadora,
@@ -702,7 +703,8 @@ function Tarjeta({
               </button>
             </>
           )}
-          {c.estatus === "ASIGNADA" && !c.orden_compra && puedeCrearOT && (
+          {/* También con «-» (sin número de OC): el servidor lo trata como vacía */}
+          {c.estatus === "ASIGNADA" && faltaNumeroDeOc(c.orden_compra) && puedeCrearOT && (
             <button onClick={() => onModal({ tipo: "oc-posterior", cot: c })} className={btnAmbar}>
               <IconoPaquete /> Registrar OC
             </button>
@@ -776,7 +778,8 @@ function Tarjeta({
         <button onClick={() => onModal({ tipo: "versiones", cot: c })} className={btnIcono}>
           <IconoCapas /> Versiones
         </button>
-        {c.estatus === "ASIGNADA" && c.orden_compra && puedeModificarOC && (
+        {/* Con «-» se registra, no se modifica: un solo botón para lo mismo */}
+        {c.estatus === "ASIGNADA" && !faltaNumeroDeOc(c.orden_compra) && puedeModificarOC && (
           <button onClick={() => onModal({ tipo: "oc-modificar", cot: c })} className={btnIcono}>
             <IconoPaquete /> Modificar OC
           </button>

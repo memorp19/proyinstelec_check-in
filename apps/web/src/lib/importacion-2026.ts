@@ -18,6 +18,7 @@
  */
 import { type Celda, fechaDeSerial, texto } from "./excel";
 import { folioCotizacion, folioOT } from "./folios";
+import { OC_GUION } from "./oc-guion";
 
 // ── Hallazgos ─────────────────────────────────────────────────────────────────
 
@@ -449,8 +450,11 @@ export function ordenCompraCruda(celda: Celda | undefined): string | null {
  * clientes que no la emiten. El Apps Script, al leer, lo trata como celda
  * vacía. La OT sin cotización (garantía, cortesía) tiene su propia marca en el
  * ERP, distinta de esta.
+ *
+ * La constante vive en `oc-guion.ts`, que también usan el registro de la OC
+ * posterior y la pantalla; aquí se reexporta para el importador.
  */
-export const OC_GUION = "-";
+export { OC_GUION };
 
 /**
  * Deja el «-» solo en las versiones ASIGNADA; en las demás pasa a NULL.
