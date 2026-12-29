@@ -97,6 +97,15 @@ export function motivoParaNoVerDocumento(entrada: EntradaCotizacion): string | n
 }
 
 /**
+ * El aviso de la sección de tipo de cambio, o `null`. Es la misma regla que
+ * aplica el servidor (`faltaTipoCambio`): la pantalla no puede callarse en un
+ * caso que la ruta rechaza, ni avisar de uno que deja pasar.
+ */
+export function avisoDeTipoCambio(entrada: EntradaCotizacion): string | null {
+  return faltaTipoCambio(entrada) ? MOTIVO_FALTA_TIPO_CAMBIO : null;
+}
+
+/**
  * Por qué «Mandar a revisión» no se puede, o `null`.
  *
  * El tipo de cambio va primero: es lo que quien cotiza puede arreglar hoy, y

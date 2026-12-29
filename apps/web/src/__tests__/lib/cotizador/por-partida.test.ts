@@ -585,3 +585,20 @@ describe("sin tipo de cambio y con reparto a mano", () => {
     );
   });
 });
+
+// Hallazgo de la tercera revisión: sin nada capturado a mano para esas
+// partidas, decir que «quedó fuera» era falso.
+describe("sin tipo de cambio, reparto a mano y nada capturado para la partida que sale", () => {
+  it("el aviso no dice que se perdió algo", () => {
+    const r = calcularCotizacion(
+      porPartida(
+        [partida("U1", 100, { moneda: "USD" }), partida("M1", 1000, { gastoManual: 900 })],
+        { gastos: [{ codigo: "G", cantidad: 1, costo: 900 }], reparto: "MANUAL", tipoCambio: undefined },
+      ),
+    );
+    expect(de(r, "M1").gastoAsignado).toBe(900);
+    expect(r.avisos).toContain(
+      "Los gastos están en MXN y no hay tipo de cambio: la partida 1 no recibe gastos generales.",
+    );
+  });
+});

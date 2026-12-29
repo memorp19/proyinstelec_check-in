@@ -3,7 +3,9 @@
 import { useState } from "react";
 import {
   cambiarModo,
+  avisoDeTipoCambio,
   cambiarMonedaDeCotizacion,
+  entradaDeArmado,
   juntarAvisos,
   MOTIVO_SIN_ALTERNATIVA_QUE_CUENTA,
   MOTIVO_SIN_DOCUMENTO_POR_PARTIDA,
@@ -16,8 +18,9 @@ import { aNumero, btnGhost, campoNum, etiqueta, input, inputNum, tarjeta } from 
 /**
  * Moneda, tipo de cambio y asesoría.
  *
- * El tipo de cambio se pide a Banxico cuando hace falta —cuando conviven dos
- * monedas—, y si no se puede, se captura. Un servicio externo caído no detiene
+ * El tipo de cambio se pide a Banxico cuando hace falta —cuando hay algo que
+ * convertir o, en «Totales por partida», partidas en USD—, y si no se puede,
+ * se captura. Un servicio externo caído no detiene
  * una cotización.
  */
 export function MonedaYAsesoria({
@@ -38,11 +41,9 @@ export function MonedaYAsesoria({
   const [avisos, setAvisos] = useState<string[]>([]);
 
   const porPartida = armado.modo === "POR_PARTIDA";
-  const conviven =
-    armado.monedaGastos !== armado.moneda ||
-    (porPartida && armado.partidas.some((p) => p.moneda && p.moneda !== armado.moneda)) ||
-    armado.partidas.some((p) => p.conceptos.some((c) => c.monedaCosto && c.monedaCosto !== armado.moneda)) ||
-    armado.gastos.some((g) => g.monedaCosto && g.monedaCosto !== armado.monedaGastos);
+  // La misma regla que «Mandar a revisión»: la sección avisa exactamente cuando
+  // la ruta rechazaría por falta de tipo de cambio.
+  const avisoTc = avisoDeTipoCambio(entradaDeArmado(armado));
 
   const pedirFix = async () => {
     setConsultando(true);
@@ -257,11 +258,7 @@ export function MonedaYAsesoria({
           </p>
         )}
 
-        {conviven && !tc && (
-          <p className="font-body text-xs text-amber bg-amber/15 rounded-lg px-3 py-2">
-            Hay importes en otra moneda y no hay tipo de cambio: esos conceptos no se pueden convertir.
-          </p>
-        )}
+        {avisoTc && <p className="font-body text-xs text-amber bg-amber/15 rounded-lg px-3 py-2">{avisoTc}</p>}
 
         {mensajeFix && <p className="font-body text-xs text-white/50">{mensajeFix}</p>}
       </div>

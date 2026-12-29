@@ -1181,6 +1181,11 @@ ninguna fila, y en ese modo el motor recibe exactamente lo mismo que antes.
   también en «Un solo total», y es un cambio respecto de lo que había: antes,
   al pasar la cotización de MXN a USD, 1,000 pesos de un concepto se leían
   como 1,000 dólares y el precio final se quedaba con la misma cifra.
+- **Y para la moneda de los gastos**, en los dos modos y también como cambio
+  respecto de lo que había: los gastos sin moneda propia se quedan en la que
+  tenían y se convierten con el tipo de cambio (5,000 MXN de viáticos ya no
+  pasan a ser 5,000 USD), con aviso. Lo repartido a mano no tiene dónde
+  guardar su moneda, así que se borra con aviso, como el precio final.
 
 #### Sin tipo de cambio no se manda a revisión
 
@@ -1374,6 +1379,15 @@ de la diferencia en vez de enseñar otros números callado.
 
 Va al final porque necesita que todo lo anterior produzca números, y porque es
 la regla que más cuesta deshacer si se decide mal.
+
+### Pendiente, PR aparte · Quitar las funciones sin uso de `persistencia.ts`
+
+`partidaDeFila`, `conceptoDeFila` y `gastoDeFila` no tienen quien las llame,
+y `copiarAVersion` solo se usa en pruebas. Se quedaron del modelo de antes del
+modo por partida: no llevan la moneda ni el % de cada partida. Si un día la
+copia de versión se conectara por ahí, una partida en USD perdería su moneda
+sin aviso. Se quitan (o se ponen al día) en un PR propio, después del modo por
+partida. *Anotado el 29 dic.*
 
 ---
 

@@ -529,15 +529,28 @@ export function calcularCotizacion(entrada: EntradaCotizacion): ResultadoCotizac
   const reciben = quierenRecibir.filter((p) => !sinConversion(p));
   const fuera = quierenRecibir.filter(sinConversion);
   if (poolGeneral > 0 && fuera.length > 0) {
-    avisos.push(
-      `Los gastos están en ${monedaGastos} y no hay tipo de cambio: ` +
-        `${fuera.length === 1 ? "la partida" : "las partidas"} ${fuera.map((p) => p.orden).join(", ")} ` +
-        `no ${fuera.length === 1 ? "recibe" : "reciben"} gastos generales. ` +
-        (reciben.length === 0
-          ? "Quedaron sin repartir."
-          : reparto === "MANUAL"
+    // Con reparto MANUAL solo se pierde algo si a esas partidas se les había
+    // capturado un monto: decirlo sin que lo haya sería falso.
+    const manualPerdido = fuera.some(
+      (p) => (Number(entrada.partidas.find((e) => e.id === p.id)?.gastoManual) || 0) > 0,
+    );
+    const destino =
+      reciben.length === 0
+        ? "Quedaron sin repartir."
+        : reparto !== "MANUAL"
+          ? `Se repartieron entre las de ${monedaGastos}.`
+          : manualPerdido
             ? "Lo que se les repartió a mano quedó fuera."
-            : `Se repartieron entre las de ${monedaGastos}.`),
+            : null;
+    avisos.push(
+      [
+        `Los gastos están en ${monedaGastos} y no hay tipo de cambio:`,
+        `${fuera.length === 1 ? "la partida" : "las partidas"} ${fuera.map((p) => p.orden).join(", ")}`,
+        `no ${fuera.length === 1 ? "recibe" : "reciben"} gastos generales.`,
+        destino,
+      ]
+        .filter(Boolean)
+        .join(" "),
     );
   }
 

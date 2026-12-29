@@ -270,7 +270,7 @@ function aOtraMoneda(p: PartidaArmada, antes: Moneda, despues: Moneda, cambios: 
   const borrados: string[] = [];
   if (p.precioUnitarioFinal !== null) borrados.push(`su precio final (${cifra(p.precioUnitarioFinal)})`);
   if (p.ajuste) borrados.push(`su ajuste (${cifra(p.ajuste)})`);
-  const nombre = p.titulo.trim() ? `«${p.titulo.trim()}»` : `${p.orden}`;
+  const nombre = nombreDePartida(p);
 
   return {
     partida: {
@@ -285,6 +285,11 @@ function aOtraMoneda(p: PartidaArmada, antes: Moneda, despues: Moneda, cambios: 
         `${borrados.join(" y ")}. Vuelve a ${borrados.length > 1 ? "capturarlos" : "capturarlo"} en ${despues}.`
       : null,
   };
+}
+
+/** Cómo se nombra una partida en un aviso: su título, o su número si no tiene. */
+function nombreDePartida(p: PartidaArmada): string {
+  return p.titulo.trim() ? `«${p.titulo.trim()}»` : `${p.orden}`;
 }
 
 /** Cambia la moneda de una partida (ver `aOtraMoneda`). */
@@ -336,6 +341,54 @@ function cadaPartidaAOtraMoneda(a: Armado, despues: Armado): { armado: Armado; a
  */
 export function cambiarMonedaDeCotizacion(a: Armado, moneda: Moneda): { armado: Armado; avisos: string[] } {
   return cadaPartidaAOtraMoneda(a, { ...a, moneda });
+}
+
+/**
+ * Cambia la moneda de los gastos **sin mover ningún monto**, con la misma regla
+ * que la de la cotización (decisión del 29 dic).
+ *
+ * - **Los gastos sin moneda propia se fijan en la que tenían**: 5,000 MXN de
+ *   viáticos no pasan a ser 5,000 USD; se convierten con el tipo de cambio.
+ *   Se avisa, porque desde ese momento hace falta uno.
+ * - **Lo repartido a mano se borra**, como el precio final de una partida: está
+ *   en la moneda de los gastos y no tiene columna para guardar otra, así que no
+ *   hay cómo conservarlo. Se avisa qué se borró para volver a capturarlo.
+ */
+export function cambiarMonedaDeGastos(a: Armado, monedaGastos: Moneda): { armado: Armado; avisos: string[] } {
+  const antes = a.monedaGastos;
+  if (antes === monedaGastos) return { armado: a, avisos: [] };
+
+  const fijados = a.gastos.filter((g) => !g.monedaCosto).length;
+  const aMano = a.partidas.filter((p) => p.gastoManual);
+  const cifra = (n: number) => `${n.toLocaleString("es-MX", { minimumFractionDigits: 2 })} ${antes}`;
+
+  const avisos: string[] = [];
+  if (fijados > 0) {
+    avisos.push(
+      `Los gastos pasaron de ${antes} a ${monedaGastos}: ` +
+        (fijados === 1
+          ? `el que no traía moneda propia se queda en ${antes} y se convierte`
+          : `los ${fijados} que no traían moneda propia se quedan en ${antes} y se convierten`) +
+        " con el tipo de cambio.",
+    );
+  }
+  if (aMano.length > 0) {
+    avisos.push(
+      `Los gastos pasaron de ${antes} a ${monedaGastos}: se borró lo repartido a mano ` +
+        `(${aMano.map((p) => `${nombreDePartida(p)}: ${cifra(p.gastoManual ?? 0)}`).join("; ")}). ` +
+        `Vuelve a capturarlo en ${monedaGastos}.`,
+    );
+  }
+
+  return {
+    armado: {
+      ...a,
+      monedaGastos,
+      gastos: a.gastos.map((g) => (g.monedaCosto ? g : { ...g, monedaCosto: antes })),
+      partidas: a.partidas.map((p) => (p.gastoManual === null ? p : { ...p, gastoManual: null })),
+    },
+    avisos,
+  };
 }
 
 /**

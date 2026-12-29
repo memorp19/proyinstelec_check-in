@@ -14,6 +14,8 @@ import {
   alternativaQueCuenta,
   cambiarModo,
   cambiarMonedaDeCotizacion,
+  cambiarMonedaDeGastos,
+  avisoDeTipoCambio,
   juntarAvisos,
   totalesVisibles,
   MOTIVO_SIN_ALTERNATIVA_QUE_CUENTA,
@@ -491,5 +493,110 @@ describe("el total que se enseña fuera de la tabla de totales", () => {
     const r = dosMonedas({ alternativas: true, tipo_cambio: null, tipo_cambio_origen: null });
     expect(totalesVisibles(r, undefined)).toEqual([]);
     expect(MOTIVO_SIN_ALTERNATIVA_QUE_CUENTA).toBe("Sin tipo de cambio no se sabe cuál alternativa cuenta.");
+  });
+});
+
+/**
+ * Decisión del 29 dic: la moneda de los gastos se trata igual que la de la
+ * cotización. Antes, cambiarla leía 5,000 MXN de viáticos como 5,000 USD.
+ */
+describe("cambiar la moneda de los gastos no mueve ningún monto", () => {
+  const gasto = (id: string, costo: number, monedaCosto: "MXN" | "USD" | null = null) => ({
+    id, codigo: "", descripcion: `Gasto ${id}`, cantidad: 1, costo, costoCatalogo: null,
+    utilidadPct: 0, monedaCosto, destinoPartidaId: "",
+  });
+  const conGastos = () => {
+    const a = leer({ asesoria_pct: "0.000000" });
+    return { ...a, gastos: [gasto("G1", 5000), gasto("G2", 100, "USD")] };
+  };
+
+  it("de MXN a USD el precio no cambia: los 5,000 pesos siguen siendo pesos", () => {
+    const a = conGastos();
+    const antes = calcularCotizacion(entradaDeArmado(a));
+    const { armado } = cambiarMonedaDeGastos(a, "USD");
+    expect(armado.monedaGastos).toBe("USD");
+    expect(armado.gastos.map((g) => g.monedaCosto)).toEqual(["MXN", "USD"]);
+    const despues = calcularCotizacion(entradaDeArmado(armado));
+    // En la moneda de los gastos: 5,000 MXN a 20 son 250 USD, más los 100 USD.
+    expect(despues.totalGastos).toBe(350);
+    expect(despues.total).toBe(antes.total);
+  });
+
+  it("de USD a MXN, igual: los dólares siguen siendo dólares", () => {
+    const a = { ...conGastos(), monedaGastos: "USD" as const, gastos: [gasto("G1", 100)] };
+    const antes = calcularCotizacion(entradaDeArmado(a));
+    const { armado } = cambiarMonedaDeGastos(a, "MXN");
+    expect(armado.gastos[0].monedaCosto).toBe("USD");
+    expect(calcularCotizacion(entradaDeArmado(armado)).total).toBe(antes.total);
+  });
+
+  it("avisa de los gastos que se quedan en su moneda, en plural y en singular", () => {
+    const a = { ...conGastos(), gastos: [gasto("G1", 5000), gasto("G2", 10)] };
+    expect(cambiarMonedaDeGastos(a, "USD").avisos).toEqual([
+      "Los gastos pasaron de MXN a USD: los 2 que no traían moneda propia se quedan en MXN y se convierten con el tipo de cambio.",
+    ]);
+    expect(cambiarMonedaDeGastos(conGastos(), "USD").avisos).toEqual([
+      "Los gastos pasaron de MXN a USD: el que no traía moneda propia se queda en MXN y se convierte con el tipo de cambio.",
+    ]);
+  });
+
+  it("borra lo repartido a mano y dice cuánto era de cada partida", () => {
+    const a = conGastos();
+    const aMano = {
+      ...a,
+      gastos: [gasto("G2", 100, "USD")],
+      reparto: "MANUAL" as const,
+      partidas: [{ ...a.partidas[0], gastoManual: 300 }, { ...a.partidas[1], gastoManual: 1700.5 }],
+    };
+    const { armado, avisos } = cambiarMonedaDeGastos(aMano, "USD");
+    expect(armado.partidas.map((p) => p.gastoManual)).toEqual([null, null]);
+    expect(avisos).toEqual([
+      "Los gastos pasaron de MXN a USD: se borró lo repartido a mano (" +
+        "«Partida 1»: 300.00 MXN; «Partida 2»: 1,700.50 MXN). Vuelve a capturarlo en USD.",
+    ]);
+  });
+
+  it("elegir la misma moneda no toca nada", () => {
+    const a = { ...conGastos(), partidas: conGastos().partidas.map((p) => ({ ...p, gastoManual: 5 })) };
+    const r = cambiarMonedaDeGastos(a, "MXN");
+    expect(r.armado).toBe(a);
+    expect(r.avisos).toEqual([]);
+  });
+
+  it("después del cambio, sin tipo de cambio, hace falta uno para mandar a revisión", () => {
+    const a = { ...conGastos(), tipoCambio: null, gastos: [gasto("G1", 5000)] };
+    expect(motivoParaNoMandarARevision(entradaDeArmado(a))).toBeNull();
+    const { armado } = cambiarMonedaDeGastos(a, "USD");
+    expect(motivoParaNoMandarARevision(entradaDeArmado(armado))).toBe(MOTIVO_FALTA_TIPO_CAMBIO);
+  });
+});
+
+// Hallazgo de la tercera revisión: la sección de tipo de cambio decidía con su
+// propia regla y no coincidía con la de «Mandar a revisión».
+describe("el aviso de la sección de tipo de cambio", () => {
+  it("sale cuando la ruta rechazaría: «Totales por partida» en USD sin nada que convertir", () => {
+    const e = entradaDeArmado(leer({ modo: "POR_PARTIDA", moneda: "USD", moneda_gastos: "USD", tipo_cambio: null, tipo_cambio_origen: null }));
+    expect(avisoDeTipoCambio(e)).toBe(MOTIVO_FALTA_TIPO_CAMBIO);
+    expect(motivoParaNoMandarARevision(e)).toBe(MOTIVO_FALTA_TIPO_CAMBIO);
+  });
+
+  it("y con gastos en otra moneda, también en «Un solo total»", () => {
+    const e = entradaDeArmado({ ...leer({ tipo_cambio: null, tipo_cambio_origen: null }), monedaGastos: "USD", gastos: [{
+      id: "G", codigo: "", descripcion: "Viáticos", cantidad: 1, costo: 100, costoCatalogo: null,
+      utilidadPct: 0, monedaCosto: null, destinoPartidaId: "",
+    }] });
+    expect(avisoDeTipoCambio(e)).toBe(MOTIVO_FALTA_TIPO_CAMBIO);
+  });
+
+  it("no sale con todo en una moneda, ni con tipo de cambio", () => {
+    expect(avisoDeTipoCambio(entradaDeArmado(leer({ tipo_cambio: null, tipo_cambio_origen: null })))).toBeNull();
+    expect(avisoDeTipoCambio(entradaDeArmado(leer({ modo: "POR_PARTIDA", moneda: "USD" })))).toBeNull();
+  });
+
+  it("dice qué falta, sin hablar solo de conceptos", () => {
+    expect(MOTIVO_FALTA_TIPO_CAMBIO).toBe(
+      "Falta el tipo de cambio: hay partidas en USD o importes que convertir entre MXN y USD, y así " +
+        "no se puede mandar a revisión. Captúralo o trae el FIX de Banxico.",
+    );
   });
 });
