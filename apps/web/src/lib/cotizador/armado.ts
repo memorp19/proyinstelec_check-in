@@ -244,26 +244,78 @@ export function monedaDePartida(a: Pick<Armado, "modo" | "moneda">, p: Pick<Part
   return (a.modo === "POR_PARTIDA" && p.moneda) || a.moneda;
 }
 
+/** Una partida después de cambiar de moneda, y qué se le borró (o `null`). */
+export interface PartidaConOtraMoneda {
+  partida: PartidaArmada;
+  aviso: string | null;
+}
+
 /**
- * Cambia la moneda de una partida **sin mover sus costos**.
+ * Lo que le pasa a una partida cuando su moneda efectiva va de `antes` a
+ * `despues`. Si no cambia, nada.
  *
- * Un concepto sin `monedaCosto` está en la moneda de su partida. Si la partida
- * pasa de MXN a USD y el concepto se queda vacío, sus 10,000 pesos se leen como
- * 10,000 dólares: el precio se multiplica por el tipo de cambio sin que nadie lo
- * decida. Por eso, antes de cambiar, los conceptos vacíos se fijan en la moneda
- * que tenían.
+ * - **Los costos no se mueven.** Un concepto sin `monedaCosto` está en la
+ *   moneda de su partida: si la partida pasa de MXN a USD y el concepto se
+ *   queda vacío, sus 10,000 pesos se leen como 10,000 dólares. Antes de
+ *   cambiar, los vacíos se fijan en la moneda que tenían.
+ * - **El precio final y el ajuste se borran** (decisión del 29 dic). Están en
+ *   la moneda de la partida y son decisiones comerciales: 50,000 MXN no pasan
+ *   a ser 50,000 USD, ni salen de una conversión. Se avisa qué se borró para
+ *   volver a capturarlos.
  */
+function aOtraMoneda(p: PartidaArmada, antes: Moneda, despues: Moneda, cambios: Partial<PartidaArmada>): PartidaConOtraMoneda {
+  if (antes === despues) return { partida: { ...p, ...cambios }, aviso: null };
+
+  const cifra = (n: number) => `${n.toLocaleString("es-MX", { minimumFractionDigits: 2 })} ${antes}`;
+  const borrados: string[] = [];
+  if (p.precioUnitarioFinal !== null) borrados.push(`su precio final (${cifra(p.precioUnitarioFinal)})`);
+  if (p.ajuste) borrados.push(`su ajuste (${cifra(p.ajuste)})`);
+  const nombre = p.titulo.trim() ? `«${p.titulo.trim()}»` : `${p.orden}`;
+
+  return {
+    partida: {
+      ...p,
+      ...cambios,
+      precioUnitarioFinal: null,
+      ajuste: 0,
+      conceptos: p.conceptos.map((c) => (c.monedaCosto ? c : { ...c, monedaCosto: antes })),
+    },
+    aviso: borrados.length
+      ? `La partida ${nombre} pasó de ${antes} a ${despues}: ${borrados.length > 1 ? "se borraron" : "se borró"} ` +
+        `${borrados.join(" y ")}. Vuelve a ${borrados.length > 1 ? "capturarlos" : "capturarlo"} en ${despues}.`
+      : null,
+  };
+}
+
+/** Cambia la moneda de una partida (ver `aOtraMoneda`). */
 export function cambiarMonedaDePartida(
   a: Pick<Armado, "modo" | "moneda">,
   p: PartidaArmada,
   nueva: Moneda | null,
-): PartidaArmada {
+): PartidaConOtraMoneda {
   const antes = monedaDePartida(a, p);
-  return {
-    ...p,
-    moneda: nueva,
-    conceptos: p.conceptos.map((c) => (c.monedaCosto ? c : { ...c, monedaCosto: antes })),
-  };
+  const despues = monedaDePartida(a, { moneda: nueva });
+  return aOtraMoneda(p, antes, despues, { moneda: nueva });
+}
+
+/**
+ * Cambia el modo de la cotización **sin mover ningún precio**.
+ *
+ * El modo decide la moneda de cada partida: en «Un solo total» todas están en
+ * la de la cotización, aunque guarden la suya. Una partida en USD que vuelve a
+ * «Un solo total» con la cotización en MXN cambia de moneda igual que si se la
+ * cambiaran a mano, y se trata igual: costos fijos, precio final y ajuste
+ * borrados con aviso. Lo mismo en sentido contrario.
+ */
+export function cambiarModo(a: Armado, modo: ModoCotizacion): { armado: Armado; avisos: string[] } {
+  const despues = { ...a, modo };
+  const avisos: string[] = [];
+  const partidas = a.partidas.map((p) => {
+    const r = aOtraMoneda(p, monedaDePartida(a, p), monedaDePartida(despues, p), {});
+    if (r.aviso) avisos.push(r.aviso);
+    return r.partida;
+  });
+  return { armado: { ...despues, partidas }, avisos };
 }
 
 // ── Del armado a la entrada del motor ─────────────────────────────────────────
@@ -402,6 +454,24 @@ const montoReq = (n: number, campo = "El monto"): string =>
 const entero = (n: number | null | undefined): number | null =>
   n === null || n === undefined || !Number.isFinite(n) ? null : Math.trunc(n);
 
+/**
+ * Un % de asesoría fuera de 0–100. No es un fallo del servidor: es un dato
+ * que no cabe (la columna tiene un CHECK), y hay que decir cuál. La ruta lo
+ * responde como 422, igual que `MontoFueraDeEscala`.
+ */
+export class PorcentajeFueraDeRango extends Error {
+  constructor(readonly partida: number, readonly valor: number) {
+    super(`La asesoría de la partida ${partida} es ${valor} %: tiene que estar entre 0 y 100.`);
+    this.name = "PorcentajeFueraDeRango";
+  }
+}
+
+function porcentajeDePartida(p: PartidaArmada, orden: number): string | null {
+  const v = p.asesoriaPct ?? null;
+  if (v !== null && !(v >= 0 && v <= 100)) throw new PorcentajeFueraDeRango(orden, v);
+  return monto(v);
+}
+
 export function filasDeArmado(a: Armado): FilasParaEscribir {
   const clave = { numero: a.numero, anio: a.anio, version: a.version };
 
@@ -439,7 +509,7 @@ export function filasDeArmado(a: Armado): FilasParaEscribir {
       formato: p.formato,
       notas: p.notas || null,
       moneda: moneda(p.moneda),
-      asesoriaPct: monto(p.asesoriaPct ?? null),
+      asesoriaPct: porcentajeDePartida(p, i + 1),
     })),
     conceptos: a.partidas.flatMap((p) =>
       p.conceptos.map((c, i) => ({

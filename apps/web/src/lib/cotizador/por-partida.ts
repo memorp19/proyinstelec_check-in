@@ -1,5 +1,5 @@
-import { faltaTipoCambio } from "./calculo";
-import type { EntradaCotizacion, ResultadoCotizacion } from "./tipos";
+import { alternativaMayor, faltaTipoCambio } from "./calculo";
+import type { BloqueDeTotales, EntradaCotizacion, ResultadoCotizacion } from "./tipos";
 
 /**
  * Lo que «Totales por partida» todavía no deja hacer, y por qué.
@@ -31,6 +31,20 @@ export const AVISO_VISTA_PREVIA_POR_PARTIDA =
  */
 export function avisoDeVistaPrevia(resultado: Pick<ResultadoCotizacion, "modo">): string | null {
   return resultado.modo === "POR_PARTIDA" ? AVISO_VISTA_PREVIA_POR_PARTIDA : null;
+}
+
+/**
+ * La alternativa que cuenta en el monto, para marcarla en pantalla; `null` si
+ * no son alternativas o si no se puede elegir. Sin tipo de cambio y con
+ * alternativas en monedas distintas no hay cómo saber cuál es la mayor, y
+ * marcar una sería inventarlo.
+ */
+export function alternativaQueCuenta(
+  resultado: Pick<ResultadoCotizacion, "alternativas" | "bloques">,
+  tipoCambio: number | null | undefined,
+): BloqueDeTotales | null {
+  if (!resultado.alternativas || !resultado.bloques?.length) return null;
+  return alternativaMayor(resultado.bloques, tipoCambio ?? null);
 }
 
 /** Por qué «Ver cotización» no se puede, o `null`. */

@@ -56,6 +56,8 @@ export function Partidas({
   const [buscando, setBuscando] = useState<string | null>(null);
   const [estudio, setEstudio] = useState<EstudioPendiente>(null);
   const [editandoEsfuerzo, setEditandoEsfuerzo] = useState<{ partidaId: string; conceptoId: string } | null>(null);
+  // Lo que se borró al cambiar la moneda de una partida, para recapturarlo.
+  const [avisoMoneda, setAvisoMoneda] = useState<string | null>(null);
 
   const cambiarPartidas = (partidas: PartidaArmada[]) => onCambio({ ...armado, partidas });
 
@@ -144,6 +146,15 @@ export function Partidas({
         )}
       </div>
 
+      {avisoMoneda && (
+        <div className="font-body text-xs text-amber bg-amber/15 rounded-lg px-3 py-2 flex flex-wrap items-center gap-3">
+          <p className="flex-1 min-w-[200px]">{avisoMoneda}</p>
+          <button className={btnGhost} onClick={() => setAvisoMoneda(null)}>
+            Entendido
+          </button>
+        </div>
+      )}
+
       {armado.partidas.length === 0 && (
         <p className="font-body text-sm text-white/40">
           Todavía no hay partidas. Una partida es un renglón del documento: lo que el cliente ve con su
@@ -228,15 +239,15 @@ export function Partidas({
                   <select
                     value={p.moneda ?? ""}
                     disabled={soloLectura}
-                    onChange={(e) =>
-                      cambiarPartidas(
-                        armado.partidas.map((x) =>
-                          x.id === p.id
-                            ? cambiarMonedaDePartida(armado, x, e.target.value === "" ? null : (e.target.value as Moneda))
-                            : x,
-                        ),
-                      )
-                    }
+                    onChange={(e) => {
+                      const r = cambiarMonedaDePartida(
+                        armado,
+                        p,
+                        e.target.value === "" ? null : (e.target.value as Moneda),
+                      );
+                      cambiarPartidas(armado.partidas.map((x) => (x.id === p.id ? r.partida : x)));
+                      setAvisoMoneda(r.aviso);
+                    }}
                     className={`${campo} w-40 px-2`}
                     aria-label="Moneda de la partida"
                   >

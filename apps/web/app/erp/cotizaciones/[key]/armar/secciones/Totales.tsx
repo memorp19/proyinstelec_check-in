@@ -1,6 +1,6 @@
 "use client";
 
-import { importeEnLetra, type Armado, type ResultadoCotizacion } from "@/src/lib/cotizador";
+import { alternativaQueCuenta, importeEnLetra, type Armado, type ResultadoCotizacion } from "@/src/lib/cotizador";
 import { conMoneda, etiqueta, pesos, tarjeta } from "../ui";
 
 /**
@@ -39,10 +39,9 @@ export function Totales({ armado, resultado }: { armado: Armado; resultado: Resu
     const i = resultado.partidas.findIndex((p) => p.id === id);
     return resultado.partidas[i]?.titulo || `Partida ${i + 1}`;
   };
-  // Con alternativas cuenta una sola: la primera cuyo total es el monto de su moneda.
-  const cuenta = bloques && resultado.alternativas
-    ? bloques.find((b) => resultado.montos?.[b.moneda] === b.total) ?? null
-    : null;
+  // Con alternativas cuenta una sola. Sin tipo de cambio y en monedas
+  // distintas no se puede elegir, y no se marca ninguna.
+  const cuenta = alternativaQueCuenta(resultado, armado.tipoCambio?.valor);
 
   return (
     <section className="grid gap-4 lg:grid-cols-2">

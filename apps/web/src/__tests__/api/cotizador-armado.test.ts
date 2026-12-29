@@ -247,6 +247,15 @@ describe("PUT armado", () => {
     expect((await r.json()).error).toContain("SP001");
   });
 
+  // Hallazgo de la revisión del 29 dic: antes salía 500 con el texto del CHECK de Postgres.
+  it("un % de asesoría de partida fuera de 0–100, 422 y dice cuál", async () => {
+    const { PorcentajeFueraDeRango } = await import("@/src/lib/cotizador");
+    vi.mocked(guardarArmado).mockRejectedValue(new PorcentajeFueraDeRango(2, 125));
+    const r = await PUT(pedir({ armado, actualizadoEn: completo.actualizadoEn }), { params });
+    expect(r.status).toBe(422);
+    expect((await r.json()).error).toBe("La asesoría de la partida 2 es 125 %: tiene que estar entre 0 y 100.");
+  });
+
   it("sin armado en el cuerpo, 400", async () => {
     expect((await PUT(pedir({}), { params })).status).toBe(400);
     expect(guardarArmado).not.toHaveBeenCalled();

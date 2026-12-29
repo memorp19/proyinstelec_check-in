@@ -11,6 +11,9 @@ import {
   MOTIVO_FALTA_TIPO_CAMBIO,
   MOTIVO_SIN_DOCUMENTO_POR_PARTIDA,
   AVISO_VISTA_PREVIA_POR_PARTIDA,
+  alternativaQueCuenta,
+  cambiarModo,
+  PorcentajeFueraDeRango,
   avisoDeVistaPrevia,
   type Armado,
   type FilasArmado,
@@ -157,7 +160,7 @@ describe("la moneda de una partida", () => {
     const antes = calcularCotizacion(entradaDeArmado(a)).partidas[0];
     expect([antes.moneda, antes.importe]).toEqual(["MXN", 1000]);
 
-    const enDolares = { ...a, partidas: [cambiarMonedaDePartida(a, a.partidas[0], "USD"), a.partidas[1]] };
+    const enDolares = { ...a, partidas: [cambiarMonedaDePartida(a, a.partidas[0], "USD").partida, a.partidas[1]] };
     expect(enDolares.partidas[0].conceptos[0].monedaCosto).toBe("MXN");
     const despues = calcularCotizacion(entradaDeArmado(enDolares)).partidas[0];
     expect([despues.moneda, despues.importe]).toEqual(["USD", 50]);
@@ -166,7 +169,143 @@ describe("la moneda de una partida", () => {
   it("un concepto que ya traía su moneda no se toca", () => {
     const a = leer({ modo: "POR_PARTIDA" });
     const p = { ...a.partidas[0], conceptos: [{ ...a.partidas[0].conceptos[0], monedaCosto: "USD" as const }] };
-    expect(cambiarMonedaDePartida(a, p, "USD").conceptos[0].monedaCosto).toBe("USD");
+    expect(cambiarMonedaDePartida(a, p, "USD").partida.conceptos[0].monedaCosto).toBe("USD");
+  });
+
+  // Decisión del 29 dic, opción (b): el precio final y el ajuste están en la
+  // moneda de la partida y son decisiones comerciales; no se convierten.
+  it("cambiarla borra el precio final y el ajuste, y el aviso dice qué y en qué moneda", () => {
+    const a = leer({ modo: "POR_PARTIDA" });
+    const p = { ...a.partidas[0], precioUnitarioFinal: 50000, ajuste: 120.5 };
+    const r = cambiarMonedaDePartida(a, p, "USD");
+    expect([r.partida.precioUnitarioFinal, r.partida.ajuste, r.partida.moneda]).toEqual([null, 0, "USD"]);
+    expect(r.aviso).toBe(
+      "La partida «Partida 1» pasó de MXN a USD: se borraron su precio final (50,000.00 MXN) " +
+        "y su ajuste (120.50 MXN). Vuelve a capturarlos en USD.",
+    );
+  });
+
+  it("con solo uno de los dos, el aviso nombra ese, en singular", () => {
+    const a = leer({ modo: "POR_PARTIDA" });
+    const r = cambiarMonedaDePartida(a, { ...a.partidas[0], ajuste: -10 }, "USD");
+    expect(r.aviso).toBe("La partida «Partida 1» pasó de MXN a USD: se borró su ajuste (-10.00 MXN). Vuelve a capturarlo en USD.");
+  });
+
+  it("sin precio final ni ajuste no hay nada que avisar", () => {
+    const a = leer({ modo: "POR_PARTIDA" });
+    expect(cambiarMonedaDePartida(a, a.partidas[0], "USD").aviso).toBeNull();
+  });
+
+  // De «hereda MXN» a «MXN» escrito la moneda no cambia: nada se borra.
+  it("si la moneda efectiva no cambia, no borra nada", () => {
+    const a = leer({ modo: "POR_PARTIDA" });
+    const p = { ...a.partidas[0], precioUnitarioFinal: 50000, ajuste: 5 };
+    const r = cambiarMonedaDePartida(a, p, "MXN");
+    expect([r.partida.precioUnitarioFinal, r.partida.ajuste, r.partida.moneda, r.aviso]).toEqual([50000, 5, "MXN", null]);
+  });
+});
+
+/**
+ * Hallazgo de la revisión del 29 dic: el modo decide la moneda de cada partida
+ * (en «Un solo total» todas cierran en la de la cotización). Cambiarlo a pelo
+ * leía 100 dólares como 100 pesos, o al revés.
+ */
+describe("cambiar el modo no mueve ningún precio", () => {
+  // Cotización en MXN con una partida en USD y un concepto vacío (100 USD del
+  // catálogo, que coincide con la moneda de su partida).
+  const conPartidaEnDolares = () => {
+    const a = leer({ modo: "POR_PARTIDA", asesoria_pct: "0.000000" }, [partidaFila("P1", 1, { moneda: "USD" })]);
+    return { ...a, partidas: [{ ...a.partidas[0], conceptos: [{ ...a.partidas[0].conceptos[0], costo: 100 }] }] };
+  };
+
+  it("de «Totales por partida» a «Un solo total»: los 100 USD siguen siendo dólares", () => {
+    const a = conPartidaEnDolares();
+    expect(calcularCotizacion(entradaDeArmado(a)).partidas[0].importe).toBe(100);
+
+    const { armado } = cambiarModo(a, "GENERAL");
+    expect(armado.modo).toBe("GENERAL");
+    expect(armado.partidas[0].conceptos[0].monedaCosto).toBe("USD");
+    // A 20 pesos: 2,000 MXN, no 100.
+    const r = calcularCotizacion(entradaDeArmado(armado)).partidas[0];
+    expect([r.moneda, r.importe]).toEqual(["MXN", 2000]);
+  });
+
+  it("de «Un solo total» a «Totales por partida»: lo agregado en pesos sigue en pesos", () => {
+    // La partida guardó USD de antes, pero en «Un solo total» cierra en MXN.
+    const a = { ...conPartidaEnDolares(), modo: "GENERAL" as const };
+    const enPesos = { ...a, partidas: [{ ...a.partidas[0], conceptos: [{ ...a.partidas[0].conceptos[0], costo: 2000 }] }] };
+    expect(calcularCotizacion(entradaDeArmado(enPesos)).partidas[0].importe).toBe(2000);
+
+    const { armado } = cambiarModo(enPesos, "POR_PARTIDA");
+    expect(armado.partidas[0].conceptos[0].monedaCosto).toBe("MXN");
+    // De vuelta en su moneda, USD: 2,000 MXN son 100 USD, no 2,000.
+    const r = calcularCotizacion(entradaDeArmado(armado)).partidas[0];
+    expect([r.moneda, r.importe]).toEqual(["USD", 100]);
+  });
+
+  it("la partida que cambia de moneda pierde precio final y ajuste, con aviso; la que no, los conserva", () => {
+    const a = leer({ modo: "POR_PARTIDA" }, [partidaFila("P1", 1, { moneda: "USD" }), partidaFila("P2", 2)]);
+    const conPrecios = {
+      ...a,
+      partidas: a.partidas.map((p) => ({ ...p, precioUnitarioFinal: 900, ajuste: 0 })),
+    };
+    const { armado, avisos } = cambiarModo(conPrecios, "GENERAL");
+    expect(armado.partidas.map((p) => p.precioUnitarioFinal)).toEqual([null, 900]);
+    expect(avisos).toEqual([
+      "La partida «Partida 1» pasó de USD a MXN: se borró su precio final (900.00 USD). Vuelve a capturarlo en MXN.",
+    ]);
+  });
+
+  it("volver al mismo modo no toca nada", () => {
+    const a = conPartidaEnDolares();
+    const { armado, avisos } = cambiarModo(a, "POR_PARTIDA");
+    expect(armado.partidas[0].conceptos[0].monedaCosto).toBeNull();
+    expect(avisos).toEqual([]);
+  });
+});
+
+describe("la alternativa que se marca en «Totales»", () => {
+  const alternativas = (tc: number | undefined) =>
+    calcularCotizacion({
+      modo: "POR_PARTIDA",
+      alternativas: true,
+      moneda: "MXN",
+      ...(tc ? { tipoCambio: { valor: tc, origen: "BANXICO" as const } } : {}),
+      partidas: [
+        { id: "M", cantidad: 1, conceptos: [{ codigo: "M", cantidad: 1, costo: 1000 }] },
+        { id: "U", cantidad: 1, moneda: "USD", conceptos: [{ codigo: "U", cantidad: 1, costo: 100 }] },
+      ],
+    });
+
+  it("con tipo de cambio, la mayor comparada en pesos", () => {
+    expect(alternativaQueCuenta(alternativas(20), 20)?.partidas).toEqual(["U"]);
+    expect(alternativaQueCuenta(alternativas(5), 5)?.partidas).toEqual(["M"]);
+  });
+
+  // Hallazgo de la revisión: antes quedaba marcada la primera, sin que nadie la eligiera.
+  it("sin tipo de cambio y en monedas distintas no se marca ninguna", () => {
+    expect(alternativaQueCuenta(alternativas(undefined), undefined)).toBeNull();
+  });
+
+  it("sin la marca de alternativas tampoco", () => {
+    expect(alternativaQueCuenta({ ...alternativas(20), alternativas: false }, 20)).toBeNull();
+  });
+});
+
+describe("el % de asesoría de una partida al guardar", () => {
+  it("fuera de 0–100 se rechaza con un error que dice cuál, antes de llegar a la base", () => {
+    const a = leer({ modo: "POR_PARTIDA" });
+    const malo = { ...a, partidas: [a.partidas[0], { ...a.partidas[1], asesoriaPct: 125 }] };
+    expect(() => filasDeArmado(malo)).toThrow(PorcentajeFueraDeRango);
+    expect(() => filasDeArmado(malo)).toThrow("La asesoría de la partida 2 es 125 %: tiene que estar entre 0 y 100.");
+    expect(() => filasDeArmado({ ...malo, partidas: [{ ...a.partidas[0], asesoriaPct: -1 }] })).toThrow(PorcentajeFueraDeRango);
+  });
+
+  it("0, 100 y vacío se guardan", () => {
+    const a = leer({ modo: "POR_PARTIDA" });
+    const bordes = { ...a, partidas: [{ ...a.partidas[0], asesoriaPct: 0 }, { ...a.partidas[1], asesoriaPct: 100 }] };
+    expect(filasDeArmado(bordes).partidas.map((p) => p.asesoriaPct)).toEqual(["0.000000", "100.000000"]);
+    expect(filasDeArmado(a).partidas.map((p) => p.asesoriaPct)).toEqual([null, null]);
   });
 });
 

@@ -1,7 +1,12 @@
 "use client";
 
 import { useState } from "react";
-import { MOTIVO_SIN_DOCUMENTO_POR_PARTIDA, type Armado, type ResultadoCotizacion } from "@/src/lib/cotizador";
+import {
+  cambiarModo,
+  MOTIVO_SIN_DOCUMENTO_POR_PARTIDA,
+  type Armado,
+  type ResultadoCotizacion,
+} from "@/src/lib/cotizador";
 import { aNumero, btnGhost, campoNum, etiqueta, input, inputNum, tarjeta } from "../ui";
 
 /**
@@ -24,6 +29,8 @@ export function MonedaYAsesoria({
 }) {
   const [consultando, setConsultando] = useState(false);
   const [mensajeFix, setMensajeFix] = useState<string | null>(null);
+  // Lo que se borró al cambiar de modo (precio final, ajuste), para recapturarlo.
+  const [avisosModo, setAvisosModo] = useState<string[]>([]);
 
   const porPartida = armado.modo === "POR_PARTIDA";
   const conviven =
@@ -117,7 +124,14 @@ export function MonedaYAsesoria({
               role="radio"
               aria-checked={armado.modo === m}
               disabled={soloLectura}
-              onClick={() => onCambio({ ...armado, modo: m })}
+              onClick={() => {
+                if (armado.modo === m) return;
+                // Por `cambiarModo`: el modo decide la moneda de cada partida, y
+                // cambiarlo a pelo leería pesos como dólares.
+                const r = cambiarModo(armado, m);
+                onCambio(r.armado);
+                setAvisosModo(r.avisos);
+              }}
               className={`min-h-tap px-4 rounded-lg font-mono text-xs border transition-colors disabled:opacity-40 ${
                 armado.modo === m ? "bg-white/10 border-white/40 text-white" : "border-white/10 text-white/50"
               }`}
@@ -126,6 +140,17 @@ export function MonedaYAsesoria({
             </button>
           ))}
         </div>
+
+        {avisosModo.length > 0 && (
+          <div className="font-body text-xs text-amber bg-amber/15 rounded-lg px-3 py-2 space-y-1">
+            {avisosModo.map((a, i) => (
+              <p key={i}>{a}</p>
+            ))}
+            <button className={btnGhost} onClick={() => setAvisosModo([])}>
+              Entendido
+            </button>
+          </div>
+        )}
 
         {porPartida && (
           <>
