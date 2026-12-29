@@ -238,6 +238,7 @@ empresa.
 
 **No hay columna `modo`.** El modo `POR_PARTIDA` quedó fuera del alcance
 (decisión 13) y una columna para un modo que no existe solo invita a leerla.
+*Actualizado: el modo entró después, con la migración 0009 (§6.11).*
 
 **Las condiciones son un bloque y no cuatro columnas.** Pago, entrega, lugar y
 vigencia crecen con la plantilla, no con el modelo. Pero `jsonb` sin validar es
@@ -1091,6 +1092,8 @@ totales. Si en 2026 no lo usó nadie, podría quedar fuera del PR 2 y entrar
 después. **Se puede medir** contando filas de `Cot_Encabezado` con
 `Modo = 'POR_PARTIDA'`.
 
+*Resuelta: entra. Las reglas, en §6.11.*
+
 ### 6.8 ✅ La familia AR y los nodos
 
 **Cerrada:** a `config_erp`, junto con `ASESORIA_PCT_DEFAULT`. Son valores que
@@ -1151,6 +1154,51 @@ La tabla destino ya existe (`cat_servicios_cambios`, §1.2). Queda por decidir s
 se migra el historial viejo o se empieza en limpio. La carga del catálogo 2026
 escribe un renglón por cada costo que cambia, así que el historial arranca con
 lo que esa carga mueva.
+
+### 6.11 ✅ «Totales por partida» y el tipo de cambio — *decidido el 26 nov y el 29 dic*
+
+Entra con la migración 0009 (va después de la 0008): `cot_armado.modo` y
+`cot_armado.alternativas`, `cot_partidas.moneda` y `cot_partidas.asesoria_pct`.
+Las cotizaciones que ya existen se leen como «Un solo total» sin reescribir
+ninguna fila, y en ese modo el motor recibe exactamente lo mismo que antes.
+
+#### Dónde se aparta del ERP viejo
+
+- **El % y la moneda vacíos de una partida heredan los de la cotización, en
+  vivo.** Un 0 escrito es 0. El ERP viejo dejaba el % en 0 al cambiar de modo
+  y el precio bajaba sin que nadie lo decidiera.
+- **Con «las partidas son alternativas» cuenta una sola: la mayor**, aunque
+  estén en monedas distintas; se comparan con el tipo de cambio de la
+  cotización. Sustituye la regla del 26 nov («la mayor de cada moneda»). El
+  ERP viejo registraba la suma de las alternativas.
+- **Cambiar la moneda de una partida borra su precio final y su ajuste**, con
+  un aviso en pantalla que dice qué se borró para volver a capturarlo. Son
+  decisiones comerciales en la moneda de la partida: 50,000 MXN no pasan a ser
+  50,000 USD, ni salen de una conversión. Los costos no se mueven: un concepto
+  sin moneda propia se fija en la que tenía.
+- **Lo mismo vale para lo que cambia la moneda de una partida sin tocarla**:
+  cambiar el modo, o cambiar la moneda de la cotización. Esto último aplica
+  también en «Un solo total», y es un cambio respecto de lo que había: antes,
+  al pasar la cotización de MXN a USD, 1,000 pesos de un concepto se leían
+  como 1,000 dólares y el precio final se quedaba con la misma cifra.
+
+#### Sin tipo de cambio no se manda a revisión
+
+En los dos modos, «Mandar a revisión» responde 422 si falta el tipo de cambio
+y hace falta convertir algo: un concepto en otra moneda que la de su partida,
+un gasto en otra moneda que la de los gastos, o gastos que llegan a una
+partida de otra moneda. El motor no inventa el tipo: toma esos importes como
+0 o los deja fuera, y el precio saldría corto. Antes, en «Un solo total», con
+los gastos en dólares y sin tipo de cambio, los gastos quedaban fuera y la
+cotización se podía mandar igual.
+
+En «Totales por partida» falta además con cualquier partida en USD, aunque no
+haya nada que convertir (regla del 26 nov): el tipo de cambio de la versión
+es parte de lo que se revisa. Cubre también las alternativas en monedas
+distintas, porque sin él no hay cómo saber cuál es la mayor.
+
+La regla vive en `faltaTipoCambio` (`src/lib/cotizador/calculo.ts`); la usan
+el aviso del motor y la ruta.
 
 ---
 

@@ -1,5 +1,5 @@
-import { alternativaMayor, faltaTipoCambio } from "./calculo";
-import type { BloqueDeTotales, EntradaCotizacion, ResultadoCotizacion } from "./tipos";
+import { alternativaMayor, faltaTipoCambio, redondear } from "./calculo";
+import type { BloqueDeTotales, EntradaCotizacion, Moneda, ResultadoCotizacion } from "./tipos";
 
 /**
  * Lo que «Totales por partida» todavía no deja hacer, y por qué.
@@ -15,8 +15,11 @@ export const MOTIVO_SIN_DOCUMENTO_POR_PARTIDA =
   "pero no se puede ver ni mandar a revisión. Para enviarla ya, cámbiala a «Un solo total».";
 
 export const MOTIVO_FALTA_TIPO_CAMBIO =
-  "Hay partidas en USD y no hay tipo de cambio: así no se puede mandar a revisión. " +
-  "Captúralo o trae el FIX de Banxico.";
+  "Falta el tipo de cambio: hay partidas en USD o importes que convertir entre MXN y USD, y así " +
+  "no se puede mandar a revisión. Captúralo o trae el FIX de Banxico.";
+
+export const MOTIVO_SIN_ALTERNATIVA_QUE_CUENTA =
+  "Sin tipo de cambio no se sabe cuál alternativa cuenta.";
 
 export const AVISO_VISTA_PREVIA_POR_PARTIDA =
   "Modo por partida: la vista previa por moneda llega en la siguiente entrega; " +
@@ -45,6 +48,47 @@ export function alternativaQueCuenta(
 ): BloqueDeTotales | null {
   if (!resultado.alternativas || !resultado.bloques?.length) return null;
   return alternativaMayor(resultado.bloques, tipoCambio ?? null);
+}
+
+/** Una cifra que la pantalla enseña como total, fuera de la tabla de totales. */
+export interface TotalVisible {
+  etiqueta: string;
+  moneda: Moneda;
+  total: number;
+  /** La asesoría de las mismas partidas. */
+  asesoria: number;
+}
+
+/**
+ * Lo que la cabecera, la tarjeta de la vista previa y «Asesoría repartida»
+ * enseñan como total.
+ *
+ * En «Un solo total», el de siempre. En «Totales por partida» el total suelto
+ * es solo el bloque principal, y enseñarlo solo haría creer que es el de todo:
+ * va uno por moneda, o con alternativas solo la que cuenta. Si no se puede
+ * saber cuál cuenta, ninguno (`MOTIVO_SIN_ALTERNATIVA_QUE_CUENTA`).
+ */
+export function totalesVisibles(
+  resultado: Pick<ResultadoCotizacion, "modo" | "alternativas" | "bloques" | "moneda" | "total" | "asesoria" | "partidas">,
+  tipoCambio: number | null | undefined,
+): TotalVisible[] {
+  if (resultado.modo !== "POR_PARTIDA" || !resultado.bloques?.length) {
+    return [{ etiqueta: `Total ${resultado.moneda}`, moneda: resultado.moneda, total: resultado.total, asesoria: resultado.asesoria }];
+  }
+  const asesoriaDe = (b: BloqueDeTotales) =>
+    redondear(resultado.partidas.filter((p) => b.partidas.includes(p.id)).reduce((s, p) => s + p.asesoria, 0));
+  if (resultado.alternativas) {
+    const cuenta = alternativaQueCuenta(resultado, tipoCambio);
+    return cuenta
+      ? [{ etiqueta: `Cuenta ${cuenta.moneda}`, moneda: cuenta.moneda, total: cuenta.total, asesoria: asesoriaDe(cuenta) }]
+      : [];
+  }
+  return resultado.bloques.map((b) => ({
+    etiqueta: `Total ${b.moneda}`,
+    moneda: b.moneda,
+    total: b.total,
+    asesoria: asesoriaDe(b),
+  }));
 }
 
 /** Por qué «Ver cotización» no se puede, o `null`. */

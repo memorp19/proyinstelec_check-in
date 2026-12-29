@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { alternativaMayor, calcularCotizacion, faltaTipoCambio, montosDeBloques } from "@/src/lib/cotizador";
+import {
+  alternativaMayor,
+  AVISO_FALTA_TIPO_CAMBIO,
+  calcularCotizacion,
+  faltaTipoCambio,
+  montosDeBloques,
+} from "@/src/lib/cotizador";
 import type { EntradaCotizacion, Partida } from "@/src/lib/cotizador";
 
 /**
@@ -62,7 +68,7 @@ describe("modo general: lo de cada partida se ignora", () => {
     expect(r.montos).toEqual({ MXN: null, USD: 0 });
   });
 
-  it("nunca falta el tipo de cambio para revisión, ni con partidas marcadas en USD", () => {
+  it("no falta el tipo de cambio si no hay nada que convertir, ni con partidas marcadas en USD", () => {
     const e: EntradaCotizacion = { moneda: "MXN", partidas: [partida("A", 1000, { moneda: "USD" })] };
     expect(faltaTipoCambio(e)).toBe(false);
   });
@@ -447,9 +453,7 @@ describe("alternativas en monedas distintas", () => {
   it("sin tipo de cambio no se elige: no se manda a revisión y se avisa", () => {
     const e = mezcla(undefined);
     expect(faltaTipoCambio(e)).toBe(true);
-    expect(calcularCotizacion(e).avisos).toContain(
-      "Hay partidas en USD y no hay tipo de cambio: así no se puede mandar a revisión.",
-    );
+    expect(calcularCotizacion(e).avisos).toContain(AVISO_FALTA_TIPO_CAMBIO);
   });
 
   it("sin la marca, las dos monedas cuentan, cada una con su bloque (la 078)", () => {
@@ -463,5 +467,121 @@ describe("alternativas en monedas distintas", () => {
     expect(alternativaMayor([b("MXN", 30, "a"), b("MXN", 30, "b")], null)?.partidas).toEqual(["a"]);
     expect(alternativaMayor([b("MXN", 30, "a"), b("USD", 2, "b")], null)).toBeNull();
     expect(alternativaMayor([b("MXN", 30, "a"), b("USD", 2, "b")], 20)?.partidas).toEqual(["b"]);
+  });
+});
+
+/**
+ * Decisión del 29 dic: si hace falta convertir cualquier cosa y no hay tipo de
+ * cambio, no se manda a revisión, en los dos modos. El motor toma esos
+ * importes como 0 o los deja fuera, y el precio saldría corto sin que nadie lo
+ * decidiera.
+ */
+describe("sin tipo de cambio, cualquier conversión pendiente detiene la revisión", () => {
+  const general = (extra: Partial<EntradaCotizacion> = {}): EntradaCotizacion => ({
+    moneda: "MXN",
+    partidas: [partida("A", 1000)],
+    ...extra,
+  });
+  const gasto = { codigo: "G", cantidad: 1, costo: 50 };
+
+  // El caso que preguntó Eduardo: sí pasa en «Un solo total». Antes de esto se
+  // podía mandar a revisión con los gastos fuera.
+  it("«Un solo total» con gastos en otra moneda: sin tipo, se pierden y no se manda", () => {
+    const e = general({ monedaGastos: "USD", gastos: [gasto] });
+    const r = calcularCotizacion(e);
+    expect(de(r, "A").gastoAsignado).toBe(0);
+    expect(r.avisos).toContain(
+      "Los gastos están en USD y la cotización cierra en MXN. Sin tipo de cambio no se pueden repartir: quedaron fuera.",
+    );
+    expect(faltaTipoCambio(e)).toBe(true);
+    expect(r.avisos).toContain(AVISO_FALTA_TIPO_CAMBIO);
+  });
+
+  it("con tipo de cambio esos gastos se convierten y ya no falta nada", () => {
+    const e = general({ monedaGastos: "USD", gastos: [gasto], tipoCambio: { valor: 20, origen: "BANXICO" } });
+    expect(de(calcularCotizacion(e), "A").gastoAsignado).toBe(1000);
+    expect(faltaTipoCambio(e)).toBe(false);
+  });
+
+  it("«Un solo total» con un concepto en otra moneda: se toma como 0 y no se manda", () => {
+    const e = general({ partidas: [partida("A", 100, { conceptos: [{ codigo: "A", cantidad: 1, costo: 100, monedaCosto: "USD" }] })] });
+    expect(de(calcularCotizacion(e), "A").importe).toBe(0);
+    expect(faltaTipoCambio(e)).toBe(true);
+  });
+
+  it("un gasto con su costo en otra moneda que la de los gastos, también", () => {
+    expect(faltaTipoCambio(general({ gastos: [{ ...gasto, monedaCosto: "USD" }] }))).toBe(true);
+  });
+
+  // Hallazgo de la revisión: antes solo contaban las partidas en USD.
+  it("«Totales por partida» todo en pesos con gastos en dólares, también", () => {
+    const e = porPartida([partida("M1", 1000), partida("M2", 1000)], {
+      monedaGastos: "USD",
+      gastos: [gasto],
+      tipoCambio: undefined,
+    });
+    expect(faltaTipoCambio(e)).toBe(true);
+    expect(calcularCotizacion(e).avisos).toContain(AVISO_FALTA_TIPO_CAMBIO);
+  });
+
+  it("«Totales por partida» con un concepto en dólares dentro de una partida en pesos, también", () => {
+    const e = porPartida(
+      [partida("M1", 100, { conceptos: [{ codigo: "M1", cantidad: 1, costo: 100, monedaCosto: "USD" }] })],
+      { tipoCambio: undefined },
+    );
+    expect(faltaTipoCambio(e)).toBe(true);
+  });
+
+  it("gastos en otra moneda que no van a ninguna partida no piden tipo de cambio", () => {
+    expect(faltaTipoCambio(general({ monedaGastos: "USD" }))).toBe(false);
+    expect(
+      faltaTipoCambio(general({ monedaGastos: "USD", gastos: [gasto], partidas: [partida("A", 1000, { recibeGastosGenerales: false })] })),
+    ).toBe(false);
+  });
+
+  // Un gasto dirigido llega a su partida aunque ella no reciba generales.
+  it("un gasto dirigido cuenta aunque su partida no reciba generales", () => {
+    const e = general({
+      partidas: [partida("A", 1000, { recibeGastosGenerales: false })],
+      monedaGastos: "USD",
+      gastos: [{ ...gasto, destino: { partida: "A" } }],
+    });
+    expect(faltaTipoCambio(e)).toBe(true);
+    expect(faltaTipoCambio({ ...e, monedaGastos: "MXN" })).toBe(false);
+  });
+
+  // Uno que apunta a una partida que no existe va a las generales, como en el reparto.
+  it("un gasto dirigido a una partida que no existe se mira como general", () => {
+    const e = general({
+      partidas: [partida("A", 1000, { recibeGastosGenerales: false })],
+      monedaGastos: "USD",
+      gastos: [{ ...gasto, destino: { partida: "NO" } }],
+    });
+    expect(faltaTipoCambio(e)).toBe(false);
+  });
+
+  it("el aviso del motor dice qué falta", () => {
+    expect(AVISO_FALTA_TIPO_CAMBIO).toBe(
+      "Falta el tipo de cambio: sin él no se manda a revisión una cotización con partidas en USD " +
+        "(en «Totales por partida») ni con importes que convertir entre MXN y USD.",
+    );
+  });
+});
+
+// Hallazgo de la revisión: con reparto MANUAL nadie se lleva la parte de la
+// partida que sale del reparto, y el aviso decía que sí.
+describe("sin tipo de cambio y con reparto a mano", () => {
+  it("el aviso dice que lo repartido a mano a esa partida quedó fuera", () => {
+    const r = calcularCotizacion(
+      porPartida(
+        [partida("U1", 100, { moneda: "USD", gastoManual: 300 }), partida("M1", 1000, { gastoManual: 600 })],
+        { gastos: [{ codigo: "G", cantidad: 1, costo: 900 }], reparto: "MANUAL", tipoCambio: undefined },
+      ),
+    );
+    expect(de(r, "M1").gastoAsignado).toBe(600);
+    expect(r.avisos).toContain(
+      "Los gastos están en MXN y no hay tipo de cambio: la partida 1 no recibe gastos generales. " +
+        "Lo que se les repartió a mano quedó fuera.",
+    );
   });
 });

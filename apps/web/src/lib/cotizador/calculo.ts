@@ -295,18 +295,40 @@ function repartir(total: number, pesos: number[]): number[] {
 
 /**
  * Si a esta cotización le falta el tipo de cambio para poder mandarse a
- * revisión: en `POR_PARTIDA`, alguna partida en USD y ningún tipo capturado.
+ * revisión. Sin tipo capturado, falta en dos casos:
  *
- * Es una regla de negocio y no solo de cálculo —una partida en dólares sin
- * nada que convertir calcula bien igual—: el tipo de cambio de la versión es
- * parte de lo que se revisa y se congela. La usan el aviso del motor y, en el
- * servidor, «Mandar a revisión».
+ * - **Hay algo que convertir**, en cualquier modo (decisión del 29 dic): un
+ *   concepto con su costo en otra moneda que la de su partida, un gasto en
+ *   otra moneda que la de los gastos, o gastos que van a una partida de otra
+ *   moneda. El motor no inventa el tipo: toma esos importes como 0 o los deja
+ *   fuera, y con eso el precio saldría corto sin que nadie lo decidiera.
+ * - **En `POR_PARTIDA`, alguna partida en USD**, aunque no haya nada que
+ *   convertir (regla del 26 nov): el tipo de cambio de la versión es parte de
+ *   lo que se revisa y se congela.
+ *
+ * La usan el aviso del motor y, en el servidor, «Mandar a revisión».
  */
 export function faltaTipoCambio(entrada: EntradaCotizacion): boolean {
-  if (entrada.modo !== "POR_PARTIDA") return false;
   const tc = entrada.tipoCambio?.valor;
   if (tc && tc > 0) return false;
-  return entrada.partidas.some((p) => (p.moneda ?? entrada.moneda) === "USD");
+  const porPartida = entrada.modo === "POR_PARTIDA";
+  const monedaDe = (p: Partida): Moneda => (porPartida && p.moneda) || entrada.moneda;
+  const monedaGastos = entrada.monedaGastos ?? entrada.moneda;
+  const { partidas } = entrada;
+  const gastos = entrada.gastos ?? [];
+
+  if (porPartida && partidas.some((p) => monedaDe(p) === "USD")) return true;
+  if (partidas.some((p) => p.conceptos.some((c) => c.monedaCosto && c.monedaCosto !== monedaDe(p)))) return true;
+  if (gastos.some((g) => g.monedaCosto && g.monedaCosto !== monedaGastos)) return true;
+
+  // A dónde va cada gasto, con las mismas reglas que el reparto: el dirigido a
+  // una partida que existe va a ella; los demás, a las que reciben generales.
+  const porId = new Map(partidas.map((p) => [p.id, p]));
+  const generales = partidas.filter((p) => p.recibeGastosGenerales !== false);
+  return gastos.some((g) => {
+    const dirigida = g.destino && g.destino !== "GENERAL" ? porId.get(g.destino.partida) : undefined;
+    return (dirigida ? [dirigida] : generales).some((p) => monedaDe(p) !== monedaGastos);
+  });
 }
 
 /**
@@ -361,6 +383,11 @@ export function alternativaMayor(
   }
   return mayor;
 }
+
+/** Lo que avisa el motor cuando `faltaTipoCambio`. */
+export const AVISO_FALTA_TIPO_CAMBIO =
+  "Falta el tipo de cambio: sin él no se manda a revisión una cotización con partidas en USD " +
+  "(en «Totales por partida») ni con importes que convertir entre MXN y USD.";
 
 export function calcularCotizacion(entrada: EntradaCotizacion): ResultadoCotizacion {
   const avisos: string[] = [];
@@ -493,7 +520,9 @@ export function calcularCotizacion(entrada: EntradaCotizacion): ResultadoCotizac
   // En `POR_PARTIDA`, sin tipo de cambio una partida de otra moneda no puede
   // recibir gastos: convertírselos daría 0 y ese dinero se perdería. Sale del
   // reparto y las demás se lo llevan, como en el ERP viejo (`COT_03:646-662`).
-  // Ese precio tampoco se congela: sin tipo de cambio no se manda a revisión
+  // Con reparto MANUAL no hay quién se lo lleve: lo capturado para ella se
+  // pierde. En los dos casos ese precio no se congela, porque quedan gastos
+  // por convertir y sin tipo de cambio no se manda a revisión
   // (`faltaTipoCambio`).
   const sinConversion = (p: PartidaCalculada): boolean =>
     porPartida && p.moneda !== monedaGastos && !tipoCambio;
@@ -504,7 +533,11 @@ export function calcularCotizacion(entrada: EntradaCotizacion): ResultadoCotizac
       `Los gastos están en ${monedaGastos} y no hay tipo de cambio: ` +
         `${fuera.length === 1 ? "la partida" : "las partidas"} ${fuera.map((p) => p.orden).join(", ")} ` +
         `no ${fuera.length === 1 ? "recibe" : "reciben"} gastos generales. ` +
-        (reciben.length > 0 ? `Se repartieron entre las de ${monedaGastos}.` : "Quedaron sin repartir."),
+        (reciben.length === 0
+          ? "Quedaron sin repartir."
+          : reparto === "MANUAL"
+            ? "Lo que se les repartió a mano quedó fuera."
+            : `Se repartieron entre las de ${monedaGastos}.`),
     );
   }
 
@@ -730,7 +763,7 @@ export function calcularCotizacion(entrada: EntradaCotizacion): ResultadoCotizac
   const delPrincipal = partidas.filter((p) => enPrincipal.has(p.id));
 
   if (faltaTipoCambio(entrada)) {
-    avisos.push("Hay partidas en USD y no hay tipo de cambio: así no se puede mandar a revisión.");
+    avisos.push(AVISO_FALTA_TIPO_CAMBIO);
   }
 
   return {

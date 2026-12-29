@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { calcularCotizacion, faltaTipoCambio, importeEnLetra } from "@/src/lib/cotizador";
+import { AVISO_FALTA_TIPO_CAMBIO, calcularCotizacion, faltaTipoCambio, importeEnLetra } from "@/src/lib/cotizador";
 import type { EntradaCotizacion } from "@/src/lib/cotizador";
 import { ENTRADA_280, HIST_MONTOS_280, PDF_280 } from "./casos/280";
 import { ENTRADA_249, PDF_249 } from "./casos/249";
@@ -261,8 +261,6 @@ describe("ESCENARIO · gastos en pesos para una partida en dólares", () => {
   it("y sin tipo de cambio no se manda a revisión", () => {
     const e = escenario({ tipoCambio: undefined });
     expect(faltaTipoCambio(e)).toBe(true);
-    expect(calcularCotizacion(e).avisos).toContain(
-      "Hay partidas en USD y no hay tipo de cambio: así no se puede mandar a revisión.",
-    );
+    expect(calcularCotizacion(e).avisos).toContain(AVISO_FALTA_TIPO_CAMBIO);
   });
 });

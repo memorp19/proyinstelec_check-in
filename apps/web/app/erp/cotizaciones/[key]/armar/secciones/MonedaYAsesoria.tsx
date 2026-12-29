@@ -3,7 +3,11 @@
 import { useState } from "react";
 import {
   cambiarModo,
+  cambiarMonedaDeCotizacion,
+  juntarAvisos,
+  MOTIVO_SIN_ALTERNATIVA_QUE_CUENTA,
   MOTIVO_SIN_DOCUMENTO_POR_PARTIDA,
+  totalesVisibles,
   type Armado,
   type ResultadoCotizacion,
 } from "@/src/lib/cotizador";
@@ -29,8 +33,9 @@ export function MonedaYAsesoria({
 }) {
   const [consultando, setConsultando] = useState(false);
   const [mensajeFix, setMensajeFix] = useState<string | null>(null);
-  // Lo que se borró al cambiar de modo (precio final, ajuste), para recapturarlo.
-  const [avisosModo, setAvisosModo] = useState<string[]>([]);
+  // Lo que se borró al cambiar de modo o de moneda (precio final, ajuste), para
+  // recapturarlo. Se acumula hasta que alguien pulse «Entendido».
+  const [avisos, setAvisos] = useState<string[]>([]);
 
   const porPartida = armado.modo === "POR_PARTIDA";
   const conviven =
@@ -62,6 +67,7 @@ export function MonedaYAsesoria({
   };
 
   const tc = armado.tipoCambio;
+  const asesorias = totalesVisibles(resultado, tc?.valor);
   const preferenteSinMotivo = tc?.origen === "PREFERENTE" && !tc.motivo?.trim();
 
   return (
@@ -74,7 +80,13 @@ export function MonedaYAsesoria({
           <select
             value={armado.moneda}
             disabled={soloLectura}
-            onChange={(e) => onCambio({ ...armado, moneda: e.target.value as "MXN" | "USD" })}
+            onChange={(e) => {
+              // Por `cambiarMonedaDeCotizacion`: las partidas que la heredan
+              // cambian de moneda, y a pelo sus pesos se leerían como dólares.
+              const r = cambiarMonedaDeCotizacion(armado, e.target.value as "MXN" | "USD");
+              onCambio(r.armado);
+              setAvisos((previos) => juntarAvisos(previos, r.avisos));
+            }}
             className={`${input} mt-1`}
           >
             <option value="MXN">MXN</option>
@@ -106,9 +118,17 @@ export function MonedaYAsesoria({
 
         <div>
           <p className={etiqueta}>Asesoría repartida</p>
-          <p className="font-mono text-sm text-white mt-2">
-            {resultado.asesoria.toLocaleString("es-MX", { minimumFractionDigits: 2 })}
-          </p>
+          {/* En «Totales por partida», una por moneda o la de la alternativa
+              que cuenta: la del bloque principal sola parecería la de todo. */}
+          {asesorias.length === 0 && (
+            <p className="font-body text-xs text-white/50 mt-2">{MOTIVO_SIN_ALTERNATIVA_QUE_CUENTA}</p>
+          )}
+          {asesorias.map((t) => (
+            <p key={t.moneda} className="font-mono text-sm text-white mt-2">
+              {t.asesoria.toLocaleString("es-MX", { minimumFractionDigits: 2 })}
+              {porPartida ? ` ${t.moneda}` : ""}
+            </p>
+          ))}
         </div>
       </div>
 
@@ -130,7 +150,7 @@ export function MonedaYAsesoria({
                 // cambiarlo a pelo leería pesos como dólares.
                 const r = cambiarModo(armado, m);
                 onCambio(r.armado);
-                setAvisosModo(r.avisos);
+                setAvisos((previos) => juntarAvisos(previos, r.avisos));
               }}
               className={`min-h-tap px-4 rounded-lg font-mono text-xs border transition-colors disabled:opacity-40 ${
                 armado.modo === m ? "bg-white/10 border-white/40 text-white" : "border-white/10 text-white/50"
@@ -141,12 +161,12 @@ export function MonedaYAsesoria({
           ))}
         </div>
 
-        {avisosModo.length > 0 && (
+        {avisos.length > 0 && (
           <div className="font-body text-xs text-amber bg-amber/15 rounded-lg px-3 py-2 space-y-1">
-            {avisosModo.map((a, i) => (
+            {avisos.map((a, i) => (
               <p key={i}>{a}</p>
             ))}
-            <button className={btnGhost} onClick={() => setAvisosModo([])}>
+            <button className={btnGhost} onClick={() => setAvisos([])}>
               Entendido
             </button>
           </div>

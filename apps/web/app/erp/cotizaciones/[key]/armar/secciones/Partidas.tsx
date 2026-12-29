@@ -8,6 +8,7 @@ import {
   type ConceptoArmado,
   type Esfuerzo,
   cambiarMonedaDePartida,
+  juntarAvisos,
   monedaDePartida,
   type Moneda,
   type PartidaArmada,
@@ -56,8 +57,9 @@ export function Partidas({
   const [buscando, setBuscando] = useState<string | null>(null);
   const [estudio, setEstudio] = useState<EstudioPendiente>(null);
   const [editandoEsfuerzo, setEditandoEsfuerzo] = useState<{ partidaId: string; conceptoId: string } | null>(null);
-  // Lo que se borró al cambiar la moneda de una partida, para recapturarlo.
-  const [avisoMoneda, setAvisoMoneda] = useState<string | null>(null);
+  // Lo que se borró al cambiar la moneda de una partida, para recapturarlo. Se
+  // acumula: cambiar otra partida no se lleva el aviso de la anterior.
+  const [avisosMoneda, setAvisosMoneda] = useState<string[]>([]);
 
   const cambiarPartidas = (partidas: PartidaArmada[]) => onCambio({ ...armado, partidas });
 
@@ -146,10 +148,14 @@ export function Partidas({
         )}
       </div>
 
-      {avisoMoneda && (
+      {avisosMoneda.length > 0 && (
         <div className="font-body text-xs text-amber bg-amber/15 rounded-lg px-3 py-2 flex flex-wrap items-center gap-3">
-          <p className="flex-1 min-w-[200px]">{avisoMoneda}</p>
-          <button className={btnGhost} onClick={() => setAvisoMoneda(null)}>
+          <div className="flex-1 min-w-[200px] space-y-1">
+            {avisosMoneda.map((a, i) => (
+              <p key={i}>{a}</p>
+            ))}
+          </div>
+          <button className={btnGhost} onClick={() => setAvisosMoneda([])}>
             Entendido
           </button>
         </div>
@@ -246,7 +252,7 @@ export function Partidas({
                         e.target.value === "" ? null : (e.target.value as Moneda),
                       );
                       cambiarPartidas(armado.partidas.map((x) => (x.id === p.id ? r.partida : x)));
-                      setAvisoMoneda(r.aviso);
+                      setAvisosMoneda((previos) => juntarAvisos(previos, [r.aviso]));
                     }}
                     className={`${campo} w-40 px-2`}
                     aria-label="Moneda de la partida"

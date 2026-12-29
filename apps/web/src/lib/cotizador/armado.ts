@@ -308,7 +308,11 @@ export function cambiarMonedaDePartida(
  * borrados con aviso. Lo mismo en sentido contrario.
  */
 export function cambiarModo(a: Armado, modo: ModoCotizacion): { armado: Armado; avisos: string[] } {
-  const despues = { ...a, modo };
+  return cadaPartidaAOtraMoneda(a, { ...a, modo });
+}
+
+/** Pasa por `aOtraMoneda` cada partida cuya moneda cambie de `a` a `despues`. */
+function cadaPartidaAOtraMoneda(a: Armado, despues: Armado): { armado: Armado; avisos: string[] } {
   const avisos: string[] = [];
   const partidas = a.partidas.map((p) => {
     const r = aOtraMoneda(p, monedaDePartida(a, p), monedaDePartida(despues, p), {});
@@ -316,6 +320,33 @@ export function cambiarModo(a: Armado, modo: ModoCotizacion): { armado: Armado; 
     return r.partida;
   });
   return { armado: { ...despues, partidas }, avisos };
+}
+
+/**
+ * Cambia la moneda de la cotización **sin mover ningún precio**, en los dos
+ * modos (decisión del 29 dic).
+ *
+ * Toda partida que la hereda —en «Un solo total», todas— cambia de moneda y
+ * se trata como si se la cambiaran a mano: costos fijos en la moneda que
+ * tenían, precio final y ajuste borrados con aviso. Antes, en «Un solo total»
+ * los 10,000 pesos de un concepto pasaban a leerse como 10,000 dólares y el
+ * precio final se quedaba con la misma cifra en otra moneda.
+ *
+ * La moneda de los gastos es aparte y no se toca.
+ */
+export function cambiarMonedaDeCotizacion(a: Armado, moneda: Moneda): { armado: Armado; avisos: string[] } {
+  return cadaPartidaAOtraMoneda(a, { ...a, moneda });
+}
+
+/**
+ * Suma los avisos nuevos a los que siguen en pantalla. Un cambio sin nada que
+ * avisar no se lleva los anteriores: siguen ahí hasta que alguien pulse
+ * «Entendido», que es la única forma de saber que se leyeron.
+ */
+export function juntarAvisos(previos: string[], nuevos: (string | null)[]): string[] {
+  const juntos = [...previos];
+  for (const a of nuevos) if (a && !juntos.includes(a)) juntos.push(a);
+  return juntos;
 }
 
 // ── Del armado a la entrada del motor ─────────────────────────────────────────
