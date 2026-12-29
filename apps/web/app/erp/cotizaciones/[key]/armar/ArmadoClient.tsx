@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   calcularCotizacion,
   entradaDeArmado,
+  motivoParaNoMandarARevision,
+  motivoParaNoVerDocumento,
   type Armado,
   type Desfase,
   type ResultadoCotizacion,
@@ -145,6 +147,17 @@ export function ArmadoClient({
    */
   const resultado: ResultadoCotizacion | null = useMemo(
     () => (armado ? calcularCotizacion(entradaDeArmado(armado)) : null),
+    [armado],
+  );
+
+  // Lo que el servidor rechazaría con 422, dicho antes de intentarlo. La
+  // pantalla solo avisa y apaga el botón; quien decide es la ruta.
+  const bloqueoDocumento = useMemo(
+    () => (armado ? motivoParaNoVerDocumento(entradaDeArmado(armado)) : null),
+    [armado],
+  );
+  const bloqueoRevision = useMemo(
+    () => (armado ? motivoParaNoMandarARevision(entradaDeArmado(armado)) : null),
     [armado],
   );
 
@@ -523,10 +536,15 @@ export function ArmadoClient({
                   {errorDocumento}
                 </p>
               )}
+              {bloqueoDocumento && (
+                <p className="font-body text-xs text-amber bg-amber/15 rounded-lg px-3 py-2 mt-2">
+                  {bloqueoDocumento}
+                </p>
+              )}
             </div>
             <button
               className={btnPrimary}
-              disabled={generando}
+              disabled={generando || bloqueoDocumento !== null}
               onClick={() => void generarCotizacion()}
             >
               {generando ? "Generando el documento…" : "Ver cotización"}
@@ -543,6 +561,7 @@ export function ArmadoClient({
             folio={cotizacion.folio}
             sinArmado={sinArmado}
             faltantes={faltantes}
+            bloqueo={bloqueoRevision}
             nota={nota}
             onNota={setNota}
             enviando={enviando}

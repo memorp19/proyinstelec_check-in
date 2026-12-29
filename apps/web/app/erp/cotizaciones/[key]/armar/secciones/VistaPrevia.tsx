@@ -31,6 +31,7 @@ export function VistaPrevia({
   folio,
   sinArmado,
   faltantes,
+  bloqueo,
   nota,
   onNota,
   enviando,
@@ -47,6 +48,8 @@ export function VistaPrevia({
   sinArmado: boolean;
   /** Lo que saldría como `⟨falta⟩` en el documento. Con algo aquí, no se manda. */
   faltantes: Faltante[];
+  /** Por qué no se puede mandar todavía (`motivoParaNoMandarARevision`), o `null`. */
+  bloqueo: string | null;
   /** El recado para quien revisa. Va al correo, nunca al documento. */
   nota: string;
   onNota: (valor: string) => void;
@@ -266,7 +269,9 @@ export function VistaPrevia({
         {/* Confirmar */}
         <div className="sticky bottom-0 bg-navy/95 backdrop-blur border-t border-white/10 px-5 py-4 flex flex-wrap items-center gap-3">
           <p className="flex-1 min-w-[220px] font-body text-xs text-white/50">
-            {faltantes.length > 0
+            {bloqueo
+              ? bloqueo
+              : faltantes.length > 0
               ? `Captura ${faltantes.length === 1 ? "el dato que falta" : "los datos que faltan"} y vuelve: el botón se enciende solo.`
               : sinArmado
                 ? "Al mandarla, el revisor la verá tal como está."
@@ -277,7 +282,7 @@ export function VistaPrevia({
           </button>
           <button
             className={btnPrimary}
-            disabled={enviando || faltantes.length > 0}
+            disabled={enviando || faltantes.length > 0 || bloqueo !== null}
             onClick={onMandar}
           >
             {enviando ? (sinArmado ? "Mandando…" : "Generando el PDF y mandando a revisión…") : "Mandar a revisión"}

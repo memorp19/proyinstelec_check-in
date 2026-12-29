@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import type { Armado, ResultadoCotizacion } from "@/src/lib/cotizador";
+import { MOTIVO_SIN_DOCUMENTO_POR_PARTIDA, type Armado, type ResultadoCotizacion } from "@/src/lib/cotizador";
 import { aNumero, btnGhost, campoNum, etiqueta, input, inputNum, tarjeta } from "../ui";
 
 /**
@@ -25,8 +25,10 @@ export function MonedaYAsesoria({
   const [consultando, setConsultando] = useState(false);
   const [mensajeFix, setMensajeFix] = useState<string | null>(null);
 
+  const porPartida = armado.modo === "POR_PARTIDA";
   const conviven =
     armado.monedaGastos !== armado.moneda ||
+    (porPartida && armado.partidas.some((p) => p.moneda && p.moneda !== armado.moneda)) ||
     armado.partidas.some((p) => p.conceptos.some((c) => c.monedaCosto && c.monedaCosto !== armado.moneda)) ||
     armado.gastos.some((g) => g.monedaCosto && g.monedaCosto !== armado.monedaGastos);
 
@@ -61,7 +63,7 @@ export function MonedaYAsesoria({
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <label className="block">
-          <span className={etiqueta}>Moneda de la cotización</span>
+          <span className={etiqueta}>{porPartida ? "Moneda por omisión" : "Moneda de la cotización"}</span>
           <select
             value={armado.moneda}
             disabled={soloLectura}
@@ -74,7 +76,7 @@ export function MonedaYAsesoria({
         </label>
 
         <label className="block">
-          <span className={etiqueta}>Asesoría %</span>
+          <span className={etiqueta}>{porPartida ? "Asesoría % por omisión" : "Asesoría %"}</span>
           <input
             value={armado.asesoriaPct}
             disabled={soloLectura}
@@ -101,6 +103,51 @@ export function MonedaYAsesoria({
             {resultado.asesoria.toLocaleString("es-MX", { minimumFractionDigits: 2 })}
           </p>
         </div>
+      </div>
+
+      {/* Cómo cierra. Cambiar de modo no borra la moneda ni el % de cada
+          partida: en «Un solo total» se conservan sin usarse, por si se regresa. */}
+      <div className="border-t border-white/10 pt-4 space-y-3">
+        <p className={etiqueta}>Cómo cierra</p>
+        <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Cómo cierra la cotización">
+          {(["GENERAL", "POR_PARTIDA"] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              role="radio"
+              aria-checked={armado.modo === m}
+              disabled={soloLectura}
+              onClick={() => onCambio({ ...armado, modo: m })}
+              className={`min-h-tap px-4 rounded-lg font-mono text-xs border transition-colors disabled:opacity-40 ${
+                armado.modo === m ? "bg-white/10 border-white/40 text-white" : "border-white/10 text-white/50"
+              }`}
+            >
+              {m === "GENERAL" ? "Un solo total" : "Totales por partida"}
+            </button>
+          ))}
+        </div>
+
+        {porPartida && (
+          <>
+            <label className="flex items-center gap-2 min-h-tap">
+              <input
+                type="checkbox"
+                checked={armado.alternativas}
+                disabled={soloLectura}
+                onChange={(e) => onCambio({ ...armado, alternativas: e.target.checked })}
+                className="w-5 h-5 accent-blue"
+              />
+              <span className="font-body text-sm text-white/80">Las partidas son alternativas (el cliente toma una)</span>
+            </label>
+            <p className="font-body text-xs text-white/50">
+              Cada partida puede llevar su moneda y su asesoría; si no, toma las de arriba.{" "}
+              {armado.alternativas
+                ? "Cada alternativa cierra con su total y cuenta la mayor; en monedas distintas se comparan con el tipo de cambio."
+                : "Los totales se agrupan por moneda y nunca se suman pesos con dólares."}
+            </p>
+            <p className="font-body text-xs text-amber bg-amber/15 rounded-lg px-3 py-2">{MOTIVO_SIN_DOCUMENTO_POR_PARTIDA}</p>
+          </>
+        )}
       </div>
 
       {/* Tipo de cambio */}

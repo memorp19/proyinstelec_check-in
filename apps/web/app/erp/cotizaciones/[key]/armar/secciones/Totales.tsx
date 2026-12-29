@@ -31,6 +31,19 @@ export function Totales({ armado, resultado }: { armado: Armado; resultado: Resu
    */
   const costoDe = (p: ResultadoCotizacion["partidas"][number]) => p.costoNeto;
 
+  // «Totales por partida»: un bloque por moneda, o uno por alternativa. Pesos
+  // y dólares nunca caen en el mismo total.
+  const porPartida = resultado.modo === "POR_PARTIDA";
+  const bloques = porPartida && resultado.bloques?.length ? resultado.bloques : null;
+  const tituloDe = (id: string) => {
+    const i = resultado.partidas.findIndex((p) => p.id === id);
+    return resultado.partidas[i]?.titulo || `Partida ${i + 1}`;
+  };
+  // Con alternativas cuenta una sola: la primera cuyo total es el monto de su moneda.
+  const cuenta = bloques && resultado.alternativas
+    ? bloques.find((b) => resultado.montos?.[b.moneda] === b.total) ?? null
+    : null;
+
   return (
     <section className="grid gap-4 lg:grid-cols-2">
       {/* ── Interno ─────────────────────────────────────────────────────────── */}
@@ -62,7 +75,9 @@ export function Totales({ armado, resultado }: { armado: Armado; resultado: Resu
                   <td className="py-1.5 text-right text-white/50">
                     {costo === undefined ? "—" : pesos(costo)}
                   </td>
-                  <td className="py-1.5 text-right text-white">{pesos(p.importe)}</td>
+                  <td className="py-1.5 text-right text-white">
+                    {porPartida ? conMoneda(p.importe, p.moneda ?? resultado.moneda) : pesos(p.importe)}
+                  </td>
                   <td
                     className={`py-1.5 text-right ${
                       costo !== undefined && margen(p.importe, costo) < 0 ? "text-danger" : "text-white/70"
@@ -74,7 +89,9 @@ export function Totales({ armado, resultado }: { armado: Armado; resultado: Resu
               );
             })}
             <tr className="border-t border-white/20 font-bold">
-              <td className="py-2 font-body text-white">Total</td>
+              <td className="py-2 font-body text-white">
+                {porPartida ? `Lo que cuenta (${resultado.moneda})` : "Total"}
+              </td>
               <td className="py-2 text-right text-white/60">
                 {resultado.costoNeto === undefined ? "—" : pesos(resultado.costoNeto)}
               </td>
@@ -119,6 +136,40 @@ export function Totales({ armado, resultado }: { armado: Armado; resultado: Resu
           su cantidad y suma, le tiene que dar esto.
         </p>
 
+        {bloques ? (
+          <div className="mt-4 space-y-4">
+            {bloques.map((b, i) => (
+              <div key={i} className="border-t border-white/10 pt-3 first:border-t-0 first:pt-0">
+                <div className="flex items-center gap-2">
+                  <p className={etiqueta}>
+                    {resultado.alternativas ? `Alternativa: ${tituloDe(b.partidas[0])}` : `En ${b.moneda}`}
+                  </p>
+                  {cuenta === b && (
+                    <span className="font-mono text-[9px] px-2 py-0.5 rounded-full bg-green/15 text-green">
+                      CUENTA EN EL MONTO
+                    </span>
+                  )}
+                </div>
+                <dl className="mt-2 space-y-1 font-mono text-sm">
+                  <div className="flex justify-between">
+                    <dt className="text-white/50">Subtotal</dt>
+                    <dd className="text-white">{conMoneda(b.subtotal, b.moneda)}</dd>
+                  </div>
+                  <div className="flex justify-between">
+                    <dt className="text-white/50">IVA {armado.ivaPct} %</dt>
+                    <dd className="text-white">{conMoneda(b.iva, b.moneda)}</dd>
+                  </div>
+                  <div className="flex justify-between border-t border-white/20 pt-1">
+                    <dt className="text-white font-bold">Total</dt>
+                    <dd className="text-white font-bold">{conMoneda(b.total, b.moneda)}</dd>
+                  </div>
+                </dl>
+                <p className="font-body text-xs text-white/60 mt-2">{importeEnLetra(b.total, b.moneda)}</p>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <>
         <dl className="mt-4 space-y-2 font-mono text-sm">
           <div className="flex justify-between">
             <dt className="text-white/50">Subtotal</dt>
@@ -139,6 +190,8 @@ export function Totales({ armado, resultado }: { armado: Armado; resultado: Resu
         <p className="font-body text-xs text-white/60 mt-3 border-t border-white/10 pt-3">
           {importeEnLetra(resultado.total, resultado.moneda)}
         </p>
+          </>
+        )}
 
         {/* Los avisos del motor, donde se producen. */}
         {resultado.avisos.length > 0 && (
