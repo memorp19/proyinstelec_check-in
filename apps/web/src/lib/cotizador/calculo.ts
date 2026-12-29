@@ -716,16 +716,15 @@ export function calcularCotizacion(entrada: EntradaCotizacion): ResultadoCotizac
   // ── 8. Los totales sueltos: el bloque que cuenta en la moneda de la cotización
   // Ver `ResultadoCotizacion.moneda`. En `GENERAL` es el único bloque, con
   // todas las partidas: lo mismo que siempre.
-  // Con alternativas, el que cuenta es la alternativa mayor aunque sea de otra
-  // moneda: los totales sueltos tienen que decir lo mismo que `montos`.
+  // Con alternativas, la moneda que cuenta es la de la alternativa mayor aunque
+  // no sea la de la cotización: los totales sueltos dicen lo mismo que
+  // `montos`. Dentro de esa moneda, la mayor es esa misma alternativa.
   const mayor = alternativas ? alternativaMayor(bloques, tipoCambio) : null;
   const monedaPrincipal =
     mayor?.moneda ?? (bloques.some((b) => b.moneda === moneda) ? moneda : bloques[0]?.moneda ?? moneda);
-  let principal: BloqueDeTotales | undefined = mayor ?? undefined;
-  if (!principal) {
-    for (const b of bloques) {
-      if (b.moneda === monedaPrincipal && (!principal || b.total > principal.total)) principal = b;
-    }
+  let principal: BloqueDeTotales | undefined;
+  for (const b of bloques) {
+    if (b.moneda === monedaPrincipal && (!principal || b.total > principal.total)) principal = b;
   }
   const enPrincipal = new Set(principal?.partidas ?? []);
   const delPrincipal = partidas.filter((p) => enPrincipal.has(p.id));
