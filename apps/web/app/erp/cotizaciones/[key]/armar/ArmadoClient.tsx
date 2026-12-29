@@ -4,6 +4,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   calcularCotizacion,
   entradaDeArmado,
+  motivoParaNoMandarARevision,
+  motivoParaNoVerDocumento,
+  MOTIVO_SIN_ALTERNATIVA_QUE_CUENTA,
+  totalesVisibles,
   type Armado,
   type Desfase,
   type ResultadoCotizacion,
@@ -147,6 +151,24 @@ export function ArmadoClient({
     () => (armado ? calcularCotizacion(entradaDeArmado(armado)) : null),
     [armado],
   );
+
+  // Lo que el servidor rechazaría con 422, dicho antes de intentarlo. La
+  // pantalla solo avisa y apaga el botón; quien decide es la ruta.
+  const bloqueoDocumento = useMemo(
+    () => (armado ? motivoParaNoVerDocumento(entradaDeArmado(armado)) : null),
+    [armado],
+  );
+  const bloqueoRevision = useMemo(
+    () => (armado ? motivoParaNoMandarARevision(entradaDeArmado(armado)) : null),
+    [armado],
+  );
+  // El total de la cabecera y de la tarjeta: en «Totales por partida», uno por
+  // moneda o el de la alternativa que cuenta (ver `totalesVisibles`).
+  const totales = useMemo(
+    () => (armado && resultado ? totalesVisibles(resultado, armado.tipoCambio?.valor) : []),
+    [armado, resultado],
+  );
+  const cifra = (n: number) => `$${n.toLocaleString("es-MX", { minimumFractionDigits: 2 })}`;
 
   /**
    * Los datos que saldrían como `⟨falta⟩` en el documento.
@@ -359,14 +381,17 @@ export function ArmadoClient({
 
           <EstadoGuardado guardado={guardado} soloLectura={soloLectura} onRecargar={cargar} />
 
-          <div className="text-right shrink-0">
-            <p className="font-mono text-[9px] text-white/40 uppercase tracking-widest">
-              Total {resultado.moneda}
+          {totales.length === 0 && (
+            <p className="font-body text-xs text-white/50 text-right shrink-0 max-w-[12rem]">
+              {MOTIVO_SIN_ALTERNATIVA_QUE_CUENTA}
             </p>
-            <p className="font-head text-2xl font-bold text-white leading-none tabular-nums">
-              ${resultado.total.toLocaleString("es-MX", { minimumFractionDigits: 2 })}
-            </p>
-          </div>
+          )}
+          {totales.map((t) => (
+            <div key={t.moneda} className="text-right shrink-0">
+              <p className="font-mono text-[9px] text-white/40 uppercase tracking-widest">{t.etiqueta}</p>
+              <p className="font-head text-2xl font-bold text-white leading-none tabular-nums">{cifra(t.total)}</p>
+            </div>
+          ))}
         </div>
       </header>
 
@@ -495,7 +520,9 @@ export function ArmadoClient({
               </p>
             </div>
             <p className="font-mono text-sm text-white">
-              ${resultado.total.toLocaleString("es-MX", { minimumFractionDigits: 2 })} {resultado.moneda}
+              {totales.length === 0
+                ? MOTIVO_SIN_ALTERNATIVA_QUE_CUENTA
+                : totales.map((t) => `${cifra(t.total)} ${t.moneda}`).join(" · ")}
             </p>
             <button className={btnPrimary} onClick={() => setVerPrevia(true)}>
               Vista previa
@@ -523,10 +550,15 @@ export function ArmadoClient({
                   {errorDocumento}
                 </p>
               )}
+              {bloqueoDocumento && (
+                <p className="font-body text-xs text-amber bg-amber/15 rounded-lg px-3 py-2 mt-2">
+                  {bloqueoDocumento}
+                </p>
+              )}
             </div>
             <button
               className={btnPrimary}
-              disabled={generando}
+              disabled={generando || bloqueoDocumento !== null}
               onClick={() => void generarCotizacion()}
             >
               {generando ? "Generando el documento…" : "Ver cotización"}
@@ -543,6 +575,7 @@ export function ArmadoClient({
             folio={cotizacion.folio}
             sinArmado={sinArmado}
             faltantes={faltantes}
+            bloqueo={bloqueoRevision}
             nota={nota}
             onNota={setNota}
             enviando={enviando}

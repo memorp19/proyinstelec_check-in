@@ -2,6 +2,7 @@
 
 import {
   cantidadParaDocumento,
+  avisoDeVistaPrevia,
   importeEnLetra,
   normasElegidas,
   unidadParaDocumento,
@@ -31,6 +32,7 @@ export function VistaPrevia({
   folio,
   sinArmado,
   faltantes,
+  bloqueo,
   nota,
   onNota,
   enviando,
@@ -47,6 +49,8 @@ export function VistaPrevia({
   sinArmado: boolean;
   /** Lo que saldría como `⟨falta⟩` en el documento. Con algo aquí, no se manda. */
   faltantes: Faltante[];
+  /** Por qué no se puede mandar todavía (`motivoParaNoMandarARevision`), o `null`. */
+  bloqueo: string | null;
   /** El recado para quien revisa. Va al correo, nunca al documento. */
   nota: string;
   onNota: (valor: string) => void;
@@ -131,6 +135,13 @@ export function VistaPrevia({
                 </tbody>
               </table>
 
+              {/* En «Totales por partida» no hay un total único que enseñar. */}
+              {avisoDeVistaPrevia(resultado) ? (
+                <p className="font-body text-sm text-amber bg-amber/15 rounded-lg px-3 py-2">
+                  {avisoDeVistaPrevia(resultado)}
+                </p>
+              ) : (
+                <>
               <dl className="space-y-1 font-mono text-sm max-w-xs ml-auto">
                 <div className="flex justify-between gap-6">
                   <dt className="text-white/50">Subtotal</dt>
@@ -151,6 +162,8 @@ export function VistaPrevia({
               <p className="font-body text-sm text-white/70 border-t border-white/10 pt-3">
                 {importeEnLetra(resultado.total, resultado.moneda)}
               </p>
+                </>
+              )}
 
               {/* Condiciones */}
               <div className="grid gap-3 sm:grid-cols-2">
@@ -266,7 +279,9 @@ export function VistaPrevia({
         {/* Confirmar */}
         <div className="sticky bottom-0 bg-navy/95 backdrop-blur border-t border-white/10 px-5 py-4 flex flex-wrap items-center gap-3">
           <p className="flex-1 min-w-[220px] font-body text-xs text-white/50">
-            {faltantes.length > 0
+            {bloqueo
+              ? bloqueo
+              : faltantes.length > 0
               ? `Captura ${faltantes.length === 1 ? "el dato que falta" : "los datos que faltan"} y vuelve: el botón se enciende solo.`
               : sinArmado
                 ? "Al mandarla, el revisor la verá tal como está."
@@ -277,7 +292,7 @@ export function VistaPrevia({
           </button>
           <button
             className={btnPrimary}
-            disabled={enviando || faltantes.length > 0}
+            disabled={enviando || faltantes.length > 0 || bloqueo !== null}
             onClick={onMandar}
           >
             {enviando ? (sinArmado ? "Mandando…" : "Generando el PDF y mandando a revisión…") : "Mandar a revisión"}

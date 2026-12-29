@@ -7,6 +7,10 @@ import {
   type Bloque,
   type ConceptoArmado,
   type Esfuerzo,
+  cambiarMonedaDePartida,
+  juntarAvisos,
+  monedaDePartida,
+  type Moneda,
   type PartidaArmada,
   type ResultadoCotizacion,
   type ServicioCatalogo,
@@ -53,6 +57,9 @@ export function Partidas({
   const [buscando, setBuscando] = useState<string | null>(null);
   const [estudio, setEstudio] = useState<EstudioPendiente>(null);
   const [editandoEsfuerzo, setEditandoEsfuerzo] = useState<{ partidaId: string; conceptoId: string } | null>(null);
+  // Lo que se borró al cambiar la moneda de una partida, para recapturarlo. Se
+  // acumula: cambiar otra partida no se lleva el aviso de la anterior.
+  const [avisosMoneda, setAvisosMoneda] = useState<string[]>([]);
 
   const cambiarPartidas = (partidas: PartidaArmada[]) => onCambio({ ...armado, partidas });
 
@@ -84,6 +91,8 @@ export function Partidas({
         gastoManual: null,
         formato: "NORMAL",
         notas: "",
+        moneda: null,
+        asesoriaPct: null,
         conceptos: [],
       },
     ]);
@@ -102,7 +111,11 @@ export function Partidas({
     );
 
   /** Del catálogo: el costo se COPIA, y se guarda también el del catálogo. */
-  const desdeCatalogo = (partidaId: string, s: ServicioCatalogo, esfuerzo: Esfuerzo | null) =>
+  const desdeCatalogo = (partidaId: string, s: ServicioCatalogo, esfuerzo: Esfuerzo | null) => {
+    // Contra la moneda de la PARTIDA: en «Totales por partida» puede no ser la
+    // de la cotización, y un costo en pesos vacío se leería en dólares.
+    const partida = armado.partidas.find((x) => x.id === partidaId);
+    const monedaPartida = partida ? monedaDePartida(armado, partida) : armado.moneda;
     agregarConcepto(partidaId, {
       id: nuevoId(),
       codigo: s.codigo,
@@ -112,9 +125,10 @@ export function Partidas({
       costo: s.costo,
       costoCatalogo: s.costo,
       utilidadPct: 0,
-      monedaCosto: s.moneda === armado.moneda ? null : s.moneda,
+      monedaCosto: s.moneda === monedaPartida ? null : s.moneda,
       esfuerzo,
     });
+  };
 
   const elegirDelCatalogo = (partidaId: string, s: ServicioCatalogo) => {
     setBuscando(null);
@@ -133,6 +147,19 @@ export function Partidas({
           </button>
         )}
       </div>
+
+      {avisosMoneda.length > 0 && (
+        <div className="font-body text-xs text-amber bg-amber/15 rounded-lg px-3 py-2 flex flex-wrap items-center gap-3">
+          <div className="flex-1 min-w-[200px] space-y-1">
+            {avisosMoneda.map((a, i) => (
+              <p key={i}>{a}</p>
+            ))}
+          </div>
+          <button className={btnGhost} onClick={() => setAvisosMoneda([])}>
+            Entendido
+          </button>
+        </div>
+      )}
 
       {armado.partidas.length === 0 && (
         <p className="font-body text-sm text-white/40">
@@ -208,6 +235,47 @@ export function Partidas({
                 </div>
               )}
             </div>
+
+            {/* «Totales por partida»: la moneda y la asesoría de ESTA partida.
+                Vacías heredan las de la cotización, en vivo. */}
+            {armado.modo === "POR_PARTIDA" && (
+              <div className="flex flex-wrap items-center gap-3 pl-7">
+                <label className="flex items-center gap-2">
+                  <span className={etiqueta}>Moneda</span>
+                  <select
+                    value={p.moneda ?? ""}
+                    disabled={soloLectura}
+                    onChange={(e) => {
+                      const r = cambiarMonedaDePartida(
+                        armado,
+                        p,
+                        e.target.value === "" ? null : (e.target.value as Moneda),
+                      );
+                      cambiarPartidas(armado.partidas.map((x) => (x.id === p.id ? r.partida : x)));
+                      setAvisosMoneda((previos) => juntarAvisos(previos, [r.aviso]));
+                    }}
+                    className={`${campo} w-40 px-2`}
+                    aria-label="Moneda de la partida"
+                  >
+                    <option value="">La de la cotización ({armado.moneda})</option>
+                    <option value="MXN">MXN</option>
+                    <option value="USD">USD</option>
+                  </select>
+                </label>
+                <label className="flex items-center gap-2">
+                  <span className={etiqueta}>Asesoría %</span>
+                  <input
+                    value={p.asesoriaPct ?? ""}
+                    disabled={soloLectura}
+                    onChange={(e) => cambiarPartida(p.id, { asesoriaPct: aNumero(e.target.value) })}
+                    placeholder={`${armado.asesoriaPct} (la general)`}
+                    className={`${campoNum} w-32`}
+                    inputMode="decimal"
+                    aria-label="Asesoría de la partida"
+                  />
+                </label>
+              </div>
+            )}
 
             {/* El contenido del documento */}
             <BloquesDeLaPartida
@@ -378,7 +446,7 @@ export function Partidas({
                       className={`${campo} w-24 shrink-0 px-2`}
                       aria-label="Moneda del costo"
                     >
-                      <option value="">{armado.moneda}</option>
+                      <option value="">{monedaDePartida(armado, p)}</option>
                       <option value="MXN">MXN</option>
                       <option value="USD">USD</option>
                     </select>
@@ -409,7 +477,7 @@ export function Partidas({
                 partida={p}
                 calculada={calculada}
                 reparto={armado.reparto}
-                moneda={resultado.moneda}
+                moneda={calculada.moneda ?? resultado.moneda}
                 soloLectura={soloLectura}
                 onCambio={(cambios) => cambiarPartida(p.id, cambios)}
                 onDelCatalogo={() => setBuscando(p.id)}

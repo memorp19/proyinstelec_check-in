@@ -44,6 +44,7 @@ import { ensureCarpetaCotizacion, subirArchivoErp } from "@/src/lib/drive-erp";
 import { generarDocumento } from "@/src/lib/cotizador/docs/generar";
 import { FaltaConfiguracionDeDocumentos, plantillaDeCotizacion } from "@/src/lib/documentos-google";
 import { POST } from "@/app/api/erp/cotizaciones/[key]/documento/route";
+import { MOTIVO_SIN_DOCUMENTO_POR_PARTIDA } from "@/src/lib/cotizador";
 
 const KEY = "450-2026";
 const params = { key: KEY };
@@ -193,6 +194,21 @@ describe("cuándo se puede generar", () => {
     expect(r.status).toBe(422);
     expect((await r.json()).error).toContain("no tiene ninguna partida");
     expect(ensureCarpetaCotizacion).not.toHaveBeenCalled();
+  });
+
+  // El documento de un solo total sumaría pesos con dólares, o alternativas
+  // entre sí. Hasta el PR B, 422 y sin tocar Drive.
+  it("«Totales por partida», 422 con el motivo y sin tocar Drive", async () => {
+    vi.mocked(getArmado).mockResolvedValue({
+      ...completo,
+      armado: { ...completo.armado, modo: "POR_PARTIDA" },
+    } as never);
+
+    const r = await POST(pedir(), { params });
+    expect(r.status).toBe(422);
+    expect((await r.json()).error).toBe(MOTIVO_SIN_DOCUMENTO_POR_PARTIDA);
+    expect(ensureCarpetaCotizacion).not.toHaveBeenCalled();
+    expect(generarDocumento).not.toHaveBeenCalled();
   });
 });
 

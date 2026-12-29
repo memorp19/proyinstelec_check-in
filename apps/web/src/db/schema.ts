@@ -719,6 +719,17 @@ export const cotArmado = pgTable(
     ivaPct: numeric("iva_pct", PORCENTAJE).notNull().default("16"),
 
     /**
+     * «Un solo total» (`GENERAL`) o «Totales por partida» (`POR_PARTIDA`).
+     * Por omisión `GENERAL`: así quedan todas las que ya existían, sin
+     * reescribir ninguna fila.
+     */
+    modo: text("modo", { enum: ["GENERAL", "POR_PARTIDA"] })
+      .notNull()
+      .default("GENERAL"),
+    /** Solo en `POR_PARTIDA`: las partidas son opciones y el cliente toma una. */
+    alternativas: boolean("alternativas").notNull().default(false),
+
+    /**
      * Banxico publica el FIX con cuatro decimales, pero un tipo pactado con un
      * cliente puede traer los que traiga: la columna no es quien decide eso.
      */
@@ -801,6 +812,15 @@ export const cotPartidas = pgTable(
     /** Lo que le toca con reparto MANUAL, en la moneda de los gastos. */
     gastoManual: numeric("gasto_manual", MONTO),
 
+    /**
+     * Solo en «Totales por partida»: su moneda y su asesoría. `NULL` hereda la
+     * de la cotización **en vivo** (decisión del 29 dic): si cambia el % general,
+     * cambian las que no tienen el suyo. Nunca cae a 0 sola, como en el ERP
+     * viejo; un 0 escrito sí es 0. En «Un solo total» se conservan sin usarse.
+     */
+    moneda: text("moneda", { enum: ["MXN", "USD"] }),
+    asesoriaPct: numeric("asesoria_pct", PORCENTAJE),
+
     /** Cómo sale el título en el documento. */
     formato: text("formato", { enum: ["NORMAL", "NEGRITAS", "OCULTO"] })
       .notNull()
@@ -811,6 +831,7 @@ export const cotPartidas = pgTable(
     versionIdx: index("cot_partidas_version_idx").on(t.numero, t.anio, t.version),
     ordenUq: uniqueIndex("cot_partidas_orden_uq").on(t.numero, t.anio, t.version, t.orden),
     version: versionDeCotizacion(t),
+    asesoriaRango: check("cot_partidas_asesoria_pct_rango", sql`${t.asesoriaPct} BETWEEN 0 AND 100`),
     /**
      * Redundante con la llave primaria, y no está de adorno: es el destino de
      * la llave foránea compuesta de las hijas. Sin este `UNIQUE`, Postgres no

@@ -8,6 +8,7 @@
  */
 export * from "./tipos";
 export * from "./calculo";
+export * from "./por-partida";
 export * from "./letras";
 export * from "./catalogo";
 export * from "./bloques";

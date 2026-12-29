@@ -1,7 +1,14 @@
 "use client";
 
 import { useState } from "react";
-import type { Armado, GastoArmado, ResultadoCotizacion, ServicioCatalogo } from "@/src/lib/cotizador";
+import {
+  cambiarMonedaDeGastos,
+  juntarAvisos,
+  type Armado,
+  type GastoArmado,
+  type ResultadoCotizacion,
+  type ServicioCatalogo,
+} from "@/src/lib/cotizador";
 import { BuscadorCatalogo } from "./BuscadorCatalogo";
 import { aNumero, btnGhost, btnPeligro, etiqueta, input, inputNum, pesos, tarjeta } from "../ui";
 
@@ -29,6 +36,8 @@ export function Gastos({
   onCambio: (a: Armado) => void;
 }) {
   const [buscando, setBuscando] = useState(false);
+  // Lo que cambió al cambiar la moneda de los gastos. Se acumula hasta «Entendido».
+  const [avisos, setAvisos] = useState<string[]>([]);
 
   const cambiarGastos = (gastos: GastoArmado[]) => onCambio({ ...armado, gastos });
   const cambiarGasto = (id: string, cambios: Partial<GastoArmado>) =>
@@ -90,7 +99,13 @@ export function Gastos({
           <select
             value={armado.monedaGastos}
             disabled={soloLectura}
-            onChange={(e) => onCambio({ ...armado, monedaGastos: e.target.value as "MXN" | "USD" })}
+            onChange={(e) => {
+              // Por `cambiarMonedaDeGastos`: a pelo, 5,000 MXN de viáticos se
+              // leerían como 5,000 USD.
+              const r = cambiarMonedaDeGastos(armado, e.target.value as "MXN" | "USD");
+              onCambio(r.armado);
+              setAvisos((previos) => juntarAvisos(previos, r.avisos));
+            }}
             className={`${input} mt-1`}
           >
             <option value="MXN">MXN</option>
@@ -104,6 +119,19 @@ export function Gastos({
           </p>
         </div>
       </div>
+
+      {avisos.length > 0 && (
+        <div className="font-body text-xs text-amber bg-amber/15 rounded-lg px-3 py-2 flex flex-wrap items-center gap-3">
+          <div className="flex-1 min-w-[200px] space-y-1">
+            {avisos.map((a, i) => (
+              <p key={i}>{a}</p>
+            ))}
+          </div>
+          <button className={btnGhost} onClick={() => setAvisos([])}>
+            Entendido
+          </button>
+        </div>
+      )}
 
       {armado.reparto === "MANUAL" && Math.abs(faltaPorAsignar) > 0.009 && (
         <p className="font-body text-xs text-amber bg-amber/15 rounded-lg px-3 py-2">
@@ -145,14 +173,21 @@ export function Gastos({
             inputMode="decimal"
             aria-label="Cantidad"
           />
-          <input
-            value={g.costo}
-            disabled={soloLectura}
-            onChange={(e) => cambiarGasto(g.id, { costo: aNumero(e.target.value) ?? 0 })}
-            className={`${inputNum} col-span-4 sm:col-span-2`}
-            inputMode="decimal"
-            aria-label="Costo"
-          />
+          <div className="col-span-4 sm:col-span-2">
+            <input
+              value={g.costo}
+              disabled={soloLectura}
+              onChange={(e) => cambiarGasto(g.id, { costo: aNumero(e.target.value) ?? 0 })}
+              className={inputNum}
+              inputMode="decimal"
+              aria-label="Costo"
+            />
+            {/* Un costo en otra moneda que la de los gastos se convierte: sin
+                decirlo, 5,000 parecerían de la moneda de arriba. */}
+            {g.monedaCosto && g.monedaCosto !== armado.monedaGastos && (
+              <p className="font-mono text-[10px] text-amber text-right mt-1">en {g.monedaCosto}</p>
+            )}
+          </div>
           <select
             value={g.destinoPartidaId}
             disabled={soloLectura}

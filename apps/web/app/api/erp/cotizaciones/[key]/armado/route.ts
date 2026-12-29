@@ -4,7 +4,7 @@ import { exigirPermiso } from "@/src/lib/permisos";
 import { parseCotKey } from "@/src/lib/cotizaciones";
 import { accesoAlArmado } from "@/src/lib/cotizador-permisos";
 import { ConflictoDeEdicion, catalogoVigente, getArmado, guardarArmado } from "@/src/lib/cotizador-db";
-import { MontoFueraDeEscala, type Armado } from "@/src/lib/cotizador";
+import { MontoFueraDeEscala, PorcentajeFueraDeRango, type Armado } from "@/src/lib/cotizador";
 
 /** `?version=` es opcional: sin él, la v0. */
 function leerVersion(req: NextRequest): number | null {
@@ -82,7 +82,7 @@ export async function PUT(req: NextRequest, { params }: { params: { key: string 
     }
     // Un monto con más decimales de los que la columna guarda no es un fallo
     // del servidor: es un dato que no cabe, y hay que decir cuál.
-    if (err instanceof MontoFueraDeEscala) {
+    if (err instanceof MontoFueraDeEscala || err instanceof PorcentajeFueraDeRango) {
       return NextResponse.json({ error: err.message }, { status: 422 });
     }
     console.error("[erp/armado PUT]", err);

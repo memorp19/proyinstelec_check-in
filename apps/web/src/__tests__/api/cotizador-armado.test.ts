@@ -27,7 +27,12 @@ vi.mock("@/src/lib/cotizaciones-flujos", () => ({ enviarARevision: vi.fn() }));
 vi.mock("@/src/lib/cotizador-pdf", () => ({ generarPdfDefinitivo: vi.fn() }));
 vi.mock("@/src/lib/banxico", () => ({ tipoDeCambioFix: vi.fn() }));
 
-import { CONDICIONES_POR_OMISION, documentoVacio } from "@/src/lib/cotizador";
+import {
+  CONDICIONES_POR_OMISION,
+  documentoVacio,
+  MOTIVO_FALTA_TIPO_CAMBIO,
+  MOTIVO_SIN_DOCUMENTO_POR_PARTIDA,
+} from "@/src/lib/cotizador";
 import { auth } from "@/src/auth";
 /** `auth()` está sobrecargada en Auth.js v5; el cast deja usarla como mock simple. */
 const mockAuth = auth as unknown as ReturnType<typeof vi.fn>;
@@ -242,6 +247,15 @@ describe("PUT armado", () => {
     expect((await r.json()).error).toContain("SP001");
   });
 
+  // Hallazgo de la revisión del 29 dic: antes salía 500 con el texto del CHECK de Postgres.
+  it("un % de asesoría de partida fuera de 0–100, 422 y dice cuál", async () => {
+    const { PorcentajeFueraDeRango } = await import("@/src/lib/cotizador");
+    vi.mocked(guardarArmado).mockRejectedValue(new PorcentajeFueraDeRango(2, 125));
+    const r = await PUT(pedir({ armado, actualizadoEn: completo.actualizadoEn }), { params });
+    expect(r.status).toBe(422);
+    expect((await r.json()).error).toBe("La asesoría de la partida 2 es 125 %: tiene que estar entre 0 y 100.");
+  });
+
   it("sin armado en el cuerpo, 400", async () => {
     expect((await PUT(pedir({}), { params })).status).toBe(400);
     expect(guardarArmado).not.toHaveBeenCalled();
@@ -315,6 +329,57 @@ describe("POST revisión", () => {
     const r = await POST_REVISION(pedir({ version: 0 }, "POST"), { params });
     expect(r.status).toBe(422);
     expect(congelarVersion).not.toHaveBeenCalled();
+  });
+
+  // Hasta el PR B no hay documento de «Totales por partida»: no se congela
+  // ni se genera un PDF que sumaría pesos con dólares.
+  it("«Totales por partida» no se manda todavía: 422, sin congelar ni generar el PDF", async () => {
+    vi.mocked(getArmado).mockResolvedValue({
+      ...completo,
+      armado: { ...armado, modo: "POR_PARTIDA", alternativas: false },
+    } as never);
+    const r = await POST_REVISION(pedir({ version: 0 }, "POST"), { params });
+    expect(r.status).toBe(422);
+    expect((await r.json()).error).toBe(MOTIVO_SIN_DOCUMENTO_POR_PARTIDA);
+    expect(congelarVersion).not.toHaveBeenCalled();
+    expect(generarPdfDefinitivo).not.toHaveBeenCalled();
+  });
+
+  // Decisión del 29 dic: con alternativas en monedas distintas, sin tipo de
+  // cambio no hay cómo saber cuál es la mayor.
+  it("con partidas en USD y sin tipo de cambio, 422 y dice que falta el tipo de cambio", async () => {
+    vi.mocked(getArmado).mockResolvedValue({
+      ...completo,
+      armado: {
+        ...armado,
+        modo: "POR_PARTIDA",
+        alternativas: true,
+        tipoCambio: null,
+        partidas: [armado.partidas[0], { ...armado.partidas[0], id: "P2", orden: 2, moneda: "USD" }],
+      },
+    } as never);
+    const r = await POST_REVISION(pedir({ version: 0 }, "POST"), { params });
+    expect(r.status).toBe(422);
+    expect((await r.json()).error).toBe(MOTIVO_FALTA_TIPO_CAMBIO);
+    expect(congelarVersion).not.toHaveBeenCalled();
+  });
+
+  // Decisión del 29 dic: la misma regla en «Un solo total». Sin tipo de cambio
+  // los gastos en dólares quedaban fuera y la cotización se mandaba igual.
+  it("«Un solo total» con gastos en otra moneda y sin tipo de cambio: 422, sin congelar", async () => {
+    vi.mocked(getArmado).mockResolvedValue({
+      ...completo,
+      armado: {
+        ...armado,
+        monedaGastos: "USD",
+        gastos: [{ id: "G1", codigo: "G", descripcion: "", cantidad: 1, costo: 50, costoCatalogo: null, utilidadPct: 0, monedaCosto: null, destinoPartidaId: "" }],
+      },
+    } as never);
+    const r = await POST_REVISION(pedir({ version: 0 }, "POST"), { params });
+    expect(r.status).toBe(422);
+    expect((await r.json()).error).toBe(MOTIVO_FALTA_TIPO_CAMBIO);
+    expect(congelarVersion).not.toHaveBeenCalled();
+    expect(generarPdfDefinitivo).not.toHaveBeenCalled();
   });
 
   /**

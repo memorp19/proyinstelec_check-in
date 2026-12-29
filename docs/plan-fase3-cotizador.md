@@ -43,7 +43,8 @@ que el PDF salga de aquí.
    concepto**; en la práctica solo se usa en materiales.
 6. **Gastos**: modos `IGUAL`, `PROPORCIONAL` y `MANUAL`. Se reparten primero en
    su moneda y **después** se convierten. La última partida absorbe la
-   diferencia del redondeo. Una partida puede quedar **fuera** del reparto
+   diferencia del redondeo. *(29 dic: en PROPORCIONAL va a la que más pesa,
+   como el Apps Script; PR aparte, §6.11 y §7.)* Una partida puede quedar **fuera** del reparto
    general (`recibeGastosGenerales: false`) y un gasto puede ir **entero a una
    partida** (`destino: { partida }`) — es lo que representa el caso de la 068.
 7. **Asesoría**: UN solo porcentaje global, repartido **siempre en proporción
@@ -238,6 +239,7 @@ empresa.
 
 **No hay columna `modo`.** El modo `POR_PARTIDA` quedó fuera del alcance
 (decisión 13) y una columna para un modo que no existe solo invita a leerla.
+*Actualizado: el modo entró después, con la migración 0009 (§6.11).*
 
 **Las condiciones son un bloque y no cuatro columnas.** Pago, entrega, lugar y
 vigencia crecen con la plantilla, no con el modelo. Pero `jsonb` sin validar es
@@ -1091,6 +1093,8 @@ totales. Si en 2026 no lo usó nadie, podría quedar fuera del PR 2 y entrar
 después. **Se puede medir** contando filas de `Cot_Encabezado` con
 `Modo = 'POR_PARTIDA'`.
 
+*Resuelta: entra. Las reglas, en §6.11.*
+
 ### 6.8 ✅ La familia AR y los nodos
 
 **Cerrada:** a `config_erp`, junto con `ASESORIA_PCT_DEFAULT`. Son valores que
@@ -1151,6 +1155,100 @@ La tabla destino ya existe (`cat_servicios_cambios`, §1.2). Queda por decidir s
 se migra el historial viejo o se empieza en limpio. La carga del catálogo 2026
 escribe un renglón por cada costo que cambia, así que el historial arranca con
 lo que esa carga mueva.
+
+### 6.11 ✅ «Totales por partida» y el tipo de cambio — *decidido el 26 nov y el 29 dic*
+
+Entra con la migración 0009 (va después de la 0008): `cot_armado.modo` y
+`cot_armado.alternativas`, `cot_partidas.moneda` y `cot_partidas.asesoria_pct`.
+Las cotizaciones que ya existen se leen como «Un solo total» sin reescribir
+ninguna fila, y en ese modo el motor recibe exactamente lo mismo que antes.
+
+#### Dónde se aparta del ERP viejo
+
+- **El % y la moneda vacíos de una partida heredan los de la cotización, en
+  vivo.** Un 0 escrito es 0. El ERP viejo dejaba el % en 0 al cambiar de modo
+  y el precio bajaba sin que nadie lo decidiera.
+- **Con «las partidas son alternativas» cuenta una sola: la mayor**, aunque
+  estén en monedas distintas; se comparan con el tipo de cambio de la
+  cotización. Sustituye la regla del 26 nov («la mayor de cada moneda»). El
+  ERP viejo registraba la suma de las alternativas.
+- **Cambiar la moneda de una partida borra su precio final y su ajuste**, con
+  un aviso en pantalla que dice qué se borró para volver a capturarlo. Son
+  decisiones comerciales en la moneda de la partida: 50,000 MXN no pasan a ser
+  50,000 USD, ni salen de una conversión. Los costos no se mueven: un concepto
+  sin moneda propia se fija en la que tenía.
+- **Lo mismo vale para lo que cambia la moneda de una partida sin tocarla**:
+  cambiar el modo, o cambiar la moneda de la cotización. Esto último aplica
+  también en «Un solo total», y es un cambio respecto de lo que había: antes,
+  al pasar la cotización de MXN a USD, 1,000 pesos de un concepto se leían
+  como 1,000 dólares y el precio final se quedaba con la misma cifra.
+- **Y para la moneda de los gastos**, en los dos modos y también como cambio
+  respecto de lo que había: los gastos sin moneda propia se quedan en la que
+  tenían y se convierten con el tipo de cambio (5,000 MXN de viáticos ya no
+  pasan a ser 5,000 USD), con aviso. Lo repartido a mano no tiene dónde
+  guardar su moneda, así que se borra con aviso, como el precio final.
+
+#### Sin tipo de cambio no se manda a revisión
+
+En los dos modos, «Mandar a revisión» responde 422 si falta el tipo de cambio
+y hace falta convertir algo: un concepto en otra moneda que la de su partida,
+un gasto en otra moneda que la de los gastos, o gastos que llegan a una
+partida de otra moneda. El motor no inventa el tipo: toma esos importes como
+0 o los deja fuera, y el precio saldría corto. Antes, en «Un solo total», con
+los gastos en dólares y sin tipo de cambio, los gastos quedaban fuera y la
+cotización se podía mandar igual.
+
+En «Totales por partida» falta además con cualquier partida en USD, aunque no
+haya nada que convertir (regla del 26 nov): el tipo de cambio de la versión
+es parte de lo que se revisa. Cubre también las alternativas en monedas
+distintas, porque sin él no hay cómo saber cuál es la mayor.
+
+La regla vive en `faltaTipoCambio` (`src/lib/cotizador/calculo.ts`); la usan
+el aviso del motor, la ruta y el aviso de la sección de tipo de cambio
+(`avisoDeTipoCambio`).
+
+#### Unos centavos de diferencia, por redondear en cada paso
+
+Cuando una moneda cambia y un monto se queda en la suya, desde entonces se
+convierte, y cada conversión redondea a centavos (§2.1). Con un tipo de cambio
+que no divide exacto, una ida y vuelta mueve el total **unos centavos, nunca
+más**: a 17.2345, 5,000 MXN de gastos son 290.12 USD; repartidos entre dos
+partidas en pesos, 145.06 USD cada una regresan como 2,500.04 MXN: 5,000.08 en
+total. Es la consecuencia aceptada de no mover montos al cambiar de moneda
+(29 dic).
+
+#### Contra el Apps Script de hoy
+
+Validado el 29 dic, solo lectura, contra `C:\Users\DELL\ERP\produccion`
+(versión 144, commit `fac56df`). `COT_03` es `COT_03_CatalogoServicios.js`;
+`CotJS`, `CotizacionesJS.html`; `Vistas`, `VistasCotizacion.html`.
+
+| Regla | Apps Script | ERP | ¿Igual? · decisión |
+|---|---|---|---|
+| Moneda por partida | En «por partida», la de la partida o, vacía, la general (`COT_03:613-615`); en «un solo total», la general. Al pasar a «por partida» la pantalla **copia** la general en cada partida (`CotJS:4124-4127`): después ya no la sigue. | Igual en el cálculo. Vacía hereda la general **en vivo**. | Distinto · en vivo, 29 dic |
+| % de asesoría | En «por partida», `Number(p.asesoria) \|\| 0`: vacío es 0 (`COT_03:631-632`), y al cambiar de modo la pantalla pone 0 (`CotJS:4126`). | Vacío hereda el general en vivo; un 0 escrito es 0. | Distinto · nunca 0, 26 nov; en vivo, 29 dic |
+| Alternativas | No hay marca. Bloques uno por partida (`COT_03:823-828`), pero a Hist_Montos va la suma por moneda (`COT_03:799-806, 853`): en la 280 sumó las dos opciones. | Marca «las partidas son alternativas»: cuenta solo la mayor, comparada con el tipo de cambio; sin él, 422. | Distinto · marca, 26 nov; la mayor con tipo de cambio, 29 dic |
+| Reparto de gastos | En su moneda y después se convierte; solo reciben las de su moneda o, con tipo de cambio, las demás (`COT_03:638-719`). Sin noción de alternativas: se reparten entre todas. El centavo del redondeo: en IGUAL, a la última (`COT_03:702-706`); en PROPORCIONAL, **a la que más pesa** (`COT_03:679-685`). | Igual, también con alternativas. El centavo del redondeo va siempre a la última (`repartir`). | Igual, con alternativas · 26 nov. El centavo en PROPORCIONAL es distinto hoy; **se iguala al Apps Script** (decisión del 29 dic, PR aparte después de este) |
+| Cambiar la moneda de una partida | Cambia el valor y repinta; costos y ajuste se leen en la moneda nueva, sin convertir (`CotJS:4163-4180`). No hay precio final. | Costos fijos en su moneda; precio final y ajuste borrados con aviso. | Distinto · opción (b), 29 dic |
+| Cambiar el modo | No convierte nada (`CotJS:4120-4136`). | Igual que cambiar la moneda de cada partida que cambie (`cambiarModo`). | Distinto · 29 dic |
+| Cambiar la moneda de la cotización | `onchange="cotRecalcular()"` (`Vistas:1002`): sin convertir ni avisar. | Igual que cambiar la moneda de cada partida que la hereda, en los dos modos. | Distinto · 29 dic |
+| Cambiar la moneda de los gastos | Los costos «quedan como están, ahora en» la nueva, con un `alert` (`CotJS:5290-5298`); lo repartido a mano se queda con la misma cifra. | Los gastos se quedan en su moneda y se convierten, con aviso; lo repartido a mano se borra con aviso. | Distinto · 29 dic |
+| Sin tipo de cambio | No bloquea nada. Avisa (`COT_03:657-661`) y la pantalla dice «falta el tipo de cambio: estos gastos todavía no entran al precio» (`CotJS:5435`). | 422 en «Mandar a revisión» si hay algo que convertir, en los dos modos; en «por partida», además con cualquier partida en USD. | Distinto · 26 nov y 29 dic |
+| Gastos en otra moneda que una partida, sin tipo de cambio | Esa partida sale del reparto (`COT_03:646-662`). Con MANUAL, lo suyo se asigna y luego se pone en 0 (`COT_03:686-692, 711-712`). En «un solo total», nadie los recibe. | Igual en el cálculo, con avisos que dicen qué se perdió. | Igual (más el bloqueo de arriba) |
+| Un costo con moneda propia | No existe: el costo de un concepto está en la moneda de su partida y el de un gasto en la de los gastos; el catálogo, en pesos (`CotJS:5294`). | `moneda_costo` por concepto y por gasto (§1.5), convertida con el tipo de cambio. | Distinto · decisión del 29 dic: cada concepto y cada gasto puede tener su moneda (caso real: la 078) |
+| Centavos de la doble conversión | Redondea en cada paso (`COT_03:677, 715-716`), igual que el ERP; pero como nunca deja un monto en su moneda, no hay ida y vuelta. | Puede mover unos centavos (arriba). | Distinto · consecuencia aceptada, 29 dic |
+
+La validación encontró dos diferencias sin decisión. Las dos venían de
+octubre, y quedaron decididas el 29 dic:
+
+1. **El centavo del reparto PROPORCIONAL se iguala al Apps Script**: va a la
+   partida que más pesa (`COT_03:679-685`), no a la última. La decisión 6
+   (12 oct) decía «la última» citando líneas viejas del Apps Script. Se hace en
+   un PR chico aparte, desde develop, después de este (§7).
+2. **El ERP se aparta del Apps Script en la moneda de un costo**: cada concepto
+   y cada gasto puede tener su propia moneda (`moneda_costo`, §1.5), que se
+   convierte con el tipo de cambio. El caso real es la 078: servicios en
+   dólares dentro de partidas que cierran en pesos.
 
 ---
 
@@ -1326,6 +1424,26 @@ de la diferencia en vez de enseñar otros números callado.
 
 Va al final porque necesita que todo lo anterior produzca números, y porque es
 la regla que más cuesta deshacer si se decide mal.
+
+### Pendiente, PR chico aparte · El centavo del reparto PROPORCIONAL, a la partida que más pesa
+
+Decisión del 29 dic (§6.11): en el reparto PROPORCIONAL, lo que sobra al
+redondear va a la partida que más pesa —medida en la moneda de los gastos—,
+como en el Apps Script (`COT_03:679-685`), y no a la última. IGUAL sigue
+dándoselo a la última (`COT_03:702-706`). Rama propia desde develop, después
+del modo por partida, con prueba de los dos repartos. Toca `repartir` en
+`src/lib/cotizador/calculo.ts` y la prueba «la última partida absorbe la
+diferencia del redondeo» de `calculo.test.ts`; puede mover centavos en
+cotizaciones abiertas con reparto PROPORCIONAL, nunca en las congeladas.
+
+### Pendiente, PR aparte · Quitar las funciones sin uso de `persistencia.ts`
+
+`partidaDeFila`, `conceptoDeFila` y `gastoDeFila` no tienen quien las llame,
+y `copiarAVersion` solo se usa en pruebas. Se quedaron del modelo de antes del
+modo por partida: no llevan la moneda ni el % de cada partida. Si un día la
+copia de versión se conectara por ahí, una partida en USD perdería su moneda
+sin aviso. Se quitan (o se ponen al día) en un PR propio, después del modo por
+partida. *Anotado el 29 dic.*
 
 ---
 

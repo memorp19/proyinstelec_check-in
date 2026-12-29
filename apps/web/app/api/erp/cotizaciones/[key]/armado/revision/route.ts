@@ -8,6 +8,7 @@ import { accesoAlArmado } from "@/src/lib/cotizador-permisos";
 import { ConflictoDePdf, congelarVersion, getArmado } from "@/src/lib/cotizador-db";
 import { generarPdfDefinitivo } from "@/src/lib/cotizador-pdf";
 import { faltantesDelDocumento } from "@/src/lib/cotizador/docs/valores";
+import { entradaDeArmado, motivoParaNoMandarARevision } from "@/src/lib/cotizador";
 import { FaltaConfiguracionDeDocumentos } from "@/src/lib/documentos-google";
 import { conPuntoFinal } from "@/src/lib/texto";
 
@@ -72,6 +73,12 @@ export async function POST(req: NextRequest, { params }: { params: { key: string
       { status: 422 },
     );
   }
+
+  // Antes de congelar nada: si falta el tipo de cambio (algo que convertir, en
+  // cualquier modo, o partidas en USD en «Totales por partida»), o en
+  // «Totales por partida» mientras no exista su documento.
+  const bloqueo = motivoParaNoMandarARevision(entradaDeArmado(completo.armado));
+  if (bloqueo) return NextResponse.json({ error: bloqueo }, { status: 422 });
 
   // La misma función que decide qué sale impreso, sin llamar a Google: lo que
   // aquí falta es exactamente lo que el PDF marcaría con ⟨falta⟩. Un renglón
