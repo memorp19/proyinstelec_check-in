@@ -74,7 +74,8 @@ export async function POST(req: NextRequest, { params }: { params: { key: string
     );
   }
 
-  // Antes de congelar nada: sin tipo de cambio con partidas en USD, o en
+  // Antes de congelar nada: si falta el tipo de cambio (algo que convertir, en
+  // cualquier modo, o partidas en USD en «Totales por partida»), o en
   // «Totales por partida» mientras no exista su documento.
   const bloqueo = motivoParaNoMandarARevision(entradaDeArmado(completo.armado));
   if (bloqueo) return NextResponse.json({ error: bloqueo }, { status: 422 });
