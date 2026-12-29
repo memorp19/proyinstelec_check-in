@@ -10,6 +10,8 @@ import {
   motivoParaNoVerDocumento,
   MOTIVO_FALTA_TIPO_CAMBIO,
   MOTIVO_SIN_DOCUMENTO_POR_PARTIDA,
+  AVISO_VISTA_PREVIA_POR_PARTIDA,
+  avisoDeVistaPrevia,
   type Armado,
   type FilasArmado,
 } from "@/src/lib/cotizador";
@@ -165,6 +167,28 @@ describe("la moneda de una partida", () => {
     const a = leer({ modo: "POR_PARTIDA" });
     const p = { ...a.partidas[0], conceptos: [{ ...a.partidas[0].conceptos[0], monedaCosto: "USD" as const }] };
     expect(cambiarMonedaDePartida(a, p, "USD").conceptos[0].monedaCosto).toBe("USD");
+  });
+});
+
+// En «Totales por partida» el total suelto es solo el bloque que cuenta: en la
+// vista previa parecería el total de todo. Se esconde y se avisa (29 dic).
+describe("la vista previa en «Totales por partida»", () => {
+  it("no enseña el total único: lleva el aviso, con el texto acordado", () => {
+    const r = calcularCotizacion(entradaDeArmado(leer({ modo: "POR_PARTIDA" })));
+    expect(avisoDeVistaPrevia(r)).toBe(AVISO_VISTA_PREVIA_POR_PARTIDA);
+    expect(AVISO_VISTA_PREVIA_POR_PARTIDA).toBe(
+      "Modo por partida: la vista previa por moneda llega en la siguiente entrega; " +
+        "esta cotización todavía no se puede mandar.",
+    );
+  });
+
+  it("en «Un solo total» enseña el total como siempre", () => {
+    expect(avisoDeVistaPrevia(calcularCotizacion(entradaDeArmado(leer())))).toBeNull();
+  });
+
+  // Lo congelado antes del modo por partida no trae `modo`: es «Un solo total».
+  it("un resultado sin modo cuenta como «Un solo total»", () => {
+    expect(avisoDeVistaPrevia({})).toBeNull();
   });
 });
 

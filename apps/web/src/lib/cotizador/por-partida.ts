@@ -1,5 +1,5 @@
 import { faltaTipoCambio } from "./calculo";
-import type { EntradaCotizacion } from "./tipos";
+import type { EntradaCotizacion, ResultadoCotizacion } from "./tipos";
 
 /**
  * Lo que «Totales por partida» todavía no deja hacer, y por qué.
@@ -17,6 +17,21 @@ export const MOTIVO_SIN_DOCUMENTO_POR_PARTIDA =
 export const MOTIVO_FALTA_TIPO_CAMBIO =
   "Hay partidas en USD y no hay tipo de cambio: así no se puede mandar a revisión. " +
   "Captúralo o trae el FIX de Banxico.";
+
+export const AVISO_VISTA_PREVIA_POR_PARTIDA =
+  "Modo por partida: la vista previa por moneda llega en la siguiente entrega; " +
+  "esta cotización todavía no se puede mandar.";
+
+/**
+ * Lo que la vista previa dice en lugar del total único, o `null` si lo enseña.
+ *
+ * En «Totales por partida» el total suelto es solo el bloque que cuenta: a la
+ * vista del cliente parecería el total de todo, y no lo es. El PR B trae la
+ * vista previa por moneda y quita esto.
+ */
+export function avisoDeVistaPrevia(resultado: Pick<ResultadoCotizacion, "modo">): string | null {
+  return resultado.modo === "POR_PARTIDA" ? AVISO_VISTA_PREVIA_POR_PARTIDA : null;
+}
 
 /** Por qué «Ver cotización» no se puede, o `null`. */
 export function motivoParaNoVerDocumento(entrada: EntradaCotizacion): string | null {

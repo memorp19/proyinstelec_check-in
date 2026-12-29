@@ -2,6 +2,7 @@
 
 import {
   cantidadParaDocumento,
+  avisoDeVistaPrevia,
   importeEnLetra,
   normasElegidas,
   unidadParaDocumento,
@@ -134,6 +135,13 @@ export function VistaPrevia({
                 </tbody>
               </table>
 
+              {/* En «Totales por partida» no hay un total único que enseñar. */}
+              {avisoDeVistaPrevia(resultado) ? (
+                <p className="font-body text-sm text-amber bg-amber/15 rounded-lg px-3 py-2">
+                  {avisoDeVistaPrevia(resultado)}
+                </p>
+              ) : (
+                <>
               <dl className="space-y-1 font-mono text-sm max-w-xs ml-auto">
                 <div className="flex justify-between gap-6">
                   <dt className="text-white/50">Subtotal</dt>
@@ -154,6 +162,8 @@ export function VistaPrevia({
               <p className="font-body text-sm text-white/70 border-t border-white/10 pt-3">
                 {importeEnLetra(resultado.total, resultado.moneda)}
               </p>
+                </>
+              )}
 
               {/* Condiciones */}
               <div className="grid gap-3 sm:grid-cols-2">
