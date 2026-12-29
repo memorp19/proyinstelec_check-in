@@ -64,6 +64,13 @@
       "when": 1795469767490,
       "tag": "0008_pdf_definitivo",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798564416386,
+      "tag": "0009_modo_por_partida",
+      "breakpoints": true
     }
   ]
 }
