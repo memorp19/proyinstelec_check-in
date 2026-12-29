@@ -533,11 +533,41 @@ describe("cambiar la moneda de los gastos no mueve ningún monto", () => {
   it("avisa de los gastos que se quedan en su moneda, en plural y en singular", () => {
     const a = { ...conGastos(), gastos: [gasto("G1", 5000), gasto("G2", 10)] };
     expect(cambiarMonedaDeGastos(a, "USD").avisos).toEqual([
-      "Los gastos pasaron de MXN a USD: los 2 que no traían moneda propia se quedan en MXN y se convierten con el tipo de cambio.",
+      "Los gastos pasaron de MXN a USD: los 2 que están en MXN se quedan en MXN y se convierten con el tipo de cambio.",
     ]);
     expect(cambiarMonedaDeGastos(conGastos(), "USD").avisos).toEqual([
-      "Los gastos pasaron de MXN a USD: el que no traía moneda propia se queda en MXN y se convierte con el tipo de cambio.",
+      "Los gastos pasaron de MXN a USD: el que está en MXN se queda en MXN y se convierte con el tipo de cambio.",
     ]);
+  });
+
+  // Hallazgo de la revisión de 9c50611: el aviso solo contaba los gastos sin
+  // moneda, y uno fijado en una ida y vuelta anterior volvía a convertirse callado.
+  it("en una ida y vuelta, el gasto ya fijado en la moneda anterior también se avisa", () => {
+    const a = { ...conGastos(), gastos: [gasto("G1", 5000)] };
+    const ida = cambiarMonedaDeGastos(a, "USD").armado;
+    const vuelta = cambiarMonedaDeGastos(ida, "MXN");
+    // De regreso, G1 ya está en MXN, que es la de los gastos: nada que convertir.
+    expect(vuelta.avisos).toEqual([]);
+    expect(cambiarMonedaDeGastos(vuelta.armado, "USD").avisos).toEqual([
+      "Los gastos pasaron de MXN a USD: el que está en MXN se queda en MXN y se convierte con el tipo de cambio.",
+    ]);
+  });
+
+  /**
+   * Con un tipo de cambio que no divide exacto, la ida y vuelta redondea en
+   * cada paso: 5,000 MXN son 290.12 USD; repartidos, 145.06 USD por partida, y
+   * cada parte regresa como 2,500.04 MXN: 5,000.08 en total. Es propio de
+   * redondear a centavos en cada paso (§2.1) y queda escrito en §6.11: el total
+   * puede moverse unos centavos, nunca más.
+   */
+  it("con un tipo de cambio que no divide exacto, el total se mueve a lo más unos centavos", () => {
+    const a = { ...conGastos(), tipoCambio: { valor: 17.2345, origen: "BANXICO" as const }, gastos: [gasto("G1", 5000)] };
+    const antes = calcularCotizacion(entradaDeArmado(a));
+    const despues = calcularCotizacion(entradaDeArmado(cambiarMonedaDeGastos(a, "USD").armado));
+    expect(despues.totalGastos).toBe(290.12);
+    expect(despues.partidas.map((p) => p.gastoAsignado)).toEqual([2500.04, 2500.04]);
+    expect(Math.abs(despues.total - antes.total)).toBeLessThan(0.1);
+    expect(despues.total).not.toBe(antes.total);
   });
 
   it("borra lo repartido a mano y dice cuánto era de cada partida", () => {

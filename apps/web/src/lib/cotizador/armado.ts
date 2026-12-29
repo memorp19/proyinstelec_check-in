@@ -349,7 +349,9 @@ export function cambiarMonedaDeCotizacion(a: Armado, moneda: Moneda): { armado: 
  *
  * - **Los gastos sin moneda propia se fijan en la que tenían**: 5,000 MXN de
  *   viáticos no pasan a ser 5,000 USD; se convierten con el tipo de cambio.
- *   Se avisa, porque desde ese momento hace falta uno.
+ *   Se avisa de todos los que quedan en la moneda anterior, tengan o no la
+ *   moneda escrita: uno fijado en una ida y vuelta anterior también vuelve a
+ *   necesitar conversión, y desde ese momento hace falta un tipo de cambio.
  * - **Lo repartido a mano se borra**, como el precio final de una partida: está
  *   en la moneda de los gastos y no tiene columna para guardar otra, así que no
  *   hay cómo conservarlo. Se avisa qué se borró para volver a capturarlo.
@@ -358,17 +360,17 @@ export function cambiarMonedaDeGastos(a: Armado, monedaGastos: Moneda): { armado
   const antes = a.monedaGastos;
   if (antes === monedaGastos) return { armado: a, avisos: [] };
 
-  const fijados = a.gastos.filter((g) => !g.monedaCosto).length;
+  const enLaAnterior = a.gastos.filter((g) => (g.monedaCosto ?? antes) === antes).length;
   const aMano = a.partidas.filter((p) => p.gastoManual);
   const cifra = (n: number) => `${n.toLocaleString("es-MX", { minimumFractionDigits: 2 })} ${antes}`;
 
   const avisos: string[] = [];
-  if (fijados > 0) {
+  if (enLaAnterior > 0) {
     avisos.push(
       `Los gastos pasaron de ${antes} a ${monedaGastos}: ` +
-        (fijados === 1
-          ? `el que no traía moneda propia se queda en ${antes} y se convierte`
-          : `los ${fijados} que no traían moneda propia se quedan en ${antes} y se convierten`) +
+        (enLaAnterior === 1
+          ? `el que está en ${antes} se queda en ${antes} y se convierte`
+          : `los ${enLaAnterior} que están en ${antes} se quedan en ${antes} y se convierten`) +
         " con el tipo de cambio.",
     );
   }
