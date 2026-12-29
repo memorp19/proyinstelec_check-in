@@ -319,13 +319,47 @@ export function faltaTipoCambio(entrada: EntradaCotizacion): boolean {
  * alternativas hay uno por partida, así que es la partida mayor —la que más
  * podría entrar—, no la suma de opciones que se excluyen entre sí.
  */
-export function montosDeBloques(bloques: BloqueDeTotales[]): MontosPorMoneda {
+export function montosDeBloques(
+  bloques: BloqueDeTotales[],
+  opciones: { alternativas?: boolean; tipoCambio?: number | null } = {},
+): MontosPorMoneda {
   const montos: MontosPorMoneda = { MXN: null, USD: null };
+  // Con alternativas el cliente toma UNA: cuenta solo la mayor, aunque estén
+  // en monedas distintas. Sin tipo de cambio no hay cómo compararlas; queda la
+  // mayor de cada moneda y «Mandar a revisión» lo rechaza (`faltaTipoCambio`).
+  if (opciones.alternativas) {
+    const mayor = alternativaMayor(bloques, opciones.tipoCambio ?? null);
+    if (mayor) {
+      montos[mayor.moneda] = mayor.total;
+      return montos;
+    }
+  }
   for (const b of bloques) {
     const actual = montos[b.moneda];
     if (actual === null || b.total > actual) montos[b.moneda] = b.total;
   }
   return montos;
+}
+
+/**
+ * La alternativa que cuenta: la de total mayor (con empate, la primera).
+ *
+ * Si están en monedas distintas se comparan con el tipo de cambio de la
+ * cotización, en pesos (decisión del 29 dic). Sin tipo de cambio devuelve
+ * `null`: comparar dólares con pesos tal cual elegiría al azar.
+ */
+export function alternativaMayor(
+  bloques: BloqueDeTotales[],
+  tipoCambio: number | null,
+): BloqueDeTotales | null {
+  const mezcla = new Set(bloques.map((b) => b.moneda)).size > 1;
+  if (mezcla && !(tipoCambio && tipoCambio > 0)) return null;
+  const enPesos = (b: BloqueDeTotales) => (mezcla && b.moneda === "USD" ? b.total * tipoCambio! : b.total);
+  let mayor: BloqueDeTotales | null = null;
+  for (const b of bloques) {
+    if (!mayor || enPesos(b) > enPesos(mayor)) mayor = b;
+  }
+  return mayor;
 }
 
 export function calcularCotizacion(entrada: EntradaCotizacion): ResultadoCotizacion {
@@ -677,15 +711,21 @@ export function calcularCotizacion(entrada: EntradaCotizacion): ResultadoCotizac
       total: redondear(subtotal + iva),
     };
   });
-  const montos = montosDeBloques(bloques);
+  const montos = montosDeBloques(bloques, { alternativas, tipoCambio });
 
   // ── 8. Los totales sueltos: el bloque que cuenta en la moneda de la cotización
   // Ver `ResultadoCotizacion.moneda`. En `GENERAL` es el único bloque, con
   // todas las partidas: lo mismo que siempre.
-  const monedaPrincipal = bloques.some((b) => b.moneda === moneda) ? moneda : bloques[0]?.moneda ?? moneda;
-  let principal: BloqueDeTotales | undefined;
-  for (const b of bloques) {
-    if (b.moneda === monedaPrincipal && (!principal || b.total > principal.total)) principal = b;
+  // Con alternativas, el que cuenta es la alternativa mayor aunque sea de otra
+  // moneda: los totales sueltos tienen que decir lo mismo que `montos`.
+  const mayor = alternativas ? alternativaMayor(bloques, tipoCambio) : null;
+  const monedaPrincipal =
+    mayor?.moneda ?? (bloques.some((b) => b.moneda === moneda) ? moneda : bloques[0]?.moneda ?? moneda);
+  let principal: BloqueDeTotales | undefined = mayor ?? undefined;
+  if (!principal) {
+    for (const b of bloques) {
+      if (b.moneda === monedaPrincipal && (!principal || b.total > principal.total)) principal = b;
+    }
   }
   const enPrincipal = new Set(principal?.partidas ?? []);
   const delPrincipal = partidas.filter((p) => enPrincipal.has(p.id));

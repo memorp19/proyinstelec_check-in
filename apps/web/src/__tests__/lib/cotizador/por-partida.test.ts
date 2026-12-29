@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { calcularCotizacion, faltaTipoCambio, montosDeBloques } from "@/src/lib/cotizador";
+import { alternativaMayor, calcularCotizacion, faltaTipoCambio, montosDeBloques } from "@/src/lib/cotizador";
 import type { EntradaCotizacion, Partida } from "@/src/lib/cotizador";
 
 /**
@@ -232,9 +232,11 @@ describe("el monto de cada moneda", () => {
     expect(r.montos).toEqual({ MXN: 4640, USD: 174 });
   });
 
-  it("con la marca, la partida mayor de cada moneda", () => {
+  // Antes del 29 dic contaba la mayor de cada moneda (3,480 MXN y 116 USD).
+  // Ahora cuenta una sola: 116 USD son 2,320 MXN a 20, menos que 3,480.
+  it("con la marca, solo la alternativa mayor, comparada con el tipo de cambio", () => {
     const r = calcularCotizacion(porPartida(partidas, { alternativas: true }));
-    expect(r.montos).toEqual({ MXN: 3480, USD: 116 });
+    expect(r.montos).toEqual({ MXN: 3480, USD: null });
   });
 
   it("una moneda sin partidas queda vacía, no en cero", () => {
@@ -392,5 +394,74 @@ describe("el tipo de cambio para mandar a revisión", () => {
     const e = porPartida([partida("U1", 100, { moneda: "USD" })]);
     expect(faltaTipoCambio(e)).toBe(false);
     expect(calcularCotizacion(e).avisos).toEqual([]);
+  });
+});
+
+// Decisión de noviembre, confirmada el 29 dic: con alternativas, los gastos
+// generales se reparten entre ellas como en el Apps Script (la 280: 30,000 →
+// 15,000 a cada una). La marca cambia los bloques y el monto, no el reparto.
+describe("los gastos con alternativas", () => {
+  const dos = (extra: Partial<EntradaCotizacion>) =>
+    porPartida([partida("A", 1000), partida("B", 3000)], {
+      gastos: [{ codigo: "G", cantidad: 1, costo: 900 }],
+      ...extra,
+    });
+
+  it("igual: cada alternativa recibe su parte", () => {
+    const r = calcularCotizacion(dos({ alternativas: true, reparto: "IGUAL" }));
+    expect(r.partidas.map((p) => p.gastoAsignado)).toEqual([450, 450]);
+  });
+
+  it("con o sin la marca, el reparto es el mismo, igual o proporcional", () => {
+    for (const reparto of ["IGUAL", "PROPORCIONAL"] as const) {
+      const con = calcularCotizacion(dos({ alternativas: true, reparto }));
+      const sin = calcularCotizacion(dos({ alternativas: false, reparto }));
+      expect(con.partidas.map((p) => p.gastoAsignado)).toEqual(sin.partidas.map((p) => p.gastoAsignado));
+    }
+    const prop = calcularCotizacion(dos({ alternativas: true, reparto: "PROPORCIONAL" }));
+    expect(prop.partidas.map((p) => p.gastoAsignado)).toEqual([225, 675]);
+  });
+});
+
+// Decisión del 29 dic: con alternativas en monedas distintas, «la mayor» se
+// decide con el tipo de cambio de la cotización. Cuenta UNA, en su moneda.
+describe("alternativas en monedas distintas", () => {
+  const mezcla = (tc: number | undefined) =>
+    porPartida([partida("M", 10000), partida("U", 600, { moneda: "USD" })], {
+      alternativas: true,
+      tipoCambio: tc ? { valor: tc, origen: "BANXICO" } : undefined,
+    });
+
+  it("a 20 pesos, la de 600 USD (12,000 MXN) es la mayor: el monto es solo en dólares", () => {
+    const r = calcularCotizacion(mezcla(20));
+    expect(r.montos).toEqual({ MXN: null, USD: 696 });
+    expect([r.moneda, r.subtotal, r.total]).toEqual(["USD", 600, 696]);
+  });
+
+  it("a 15 pesos (9,000 MXN), la mayor es la de pesos", () => {
+    const r = calcularCotizacion(mezcla(15));
+    expect(r.montos).toEqual({ MXN: 11600, USD: null });
+    expect([r.moneda, r.subtotal, r.total]).toEqual(["MXN", 10000, 11600]);
+  });
+
+  it("sin tipo de cambio no se elige: no se manda a revisión y se avisa", () => {
+    const e = mezcla(undefined);
+    expect(faltaTipoCambio(e)).toBe(true);
+    expect(calcularCotizacion(e).avisos).toContain(
+      "Hay partidas en USD y no hay tipo de cambio: así no se puede mandar a revisión.",
+    );
+  });
+
+  it("sin la marca, las dos monedas cuentan, cada una con su bloque (la 078)", () => {
+    const r = calcularCotizacion({ ...mezcla(20), alternativas: false });
+    expect(r.montos).toEqual({ MXN: 11600, USD: 696 });
+  });
+
+  it("alternativaMayor: en una sola moneda no pide tipo de cambio; con empate, la primera", () => {
+    const b = (moneda: "MXN" | "USD", total: number, id: string) => ({ moneda, partidas: [id], subtotal: 0, iva: 0, total });
+    expect(alternativaMayor([b("MXN", 10, "a"), b("MXN", 30, "b")], null)?.partidas).toEqual(["b"]);
+    expect(alternativaMayor([b("MXN", 30, "a"), b("MXN", 30, "b")], null)?.partidas).toEqual(["a"]);
+    expect(alternativaMayor([b("MXN", 30, "a"), b("USD", 2, "b")], null)).toBeNull();
+    expect(alternativaMayor([b("MXN", 30, "a"), b("USD", 2, "b")], 20)?.partidas).toEqual(["b"]);
   });
 });
