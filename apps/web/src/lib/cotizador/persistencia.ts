@@ -117,6 +117,9 @@ export interface FilaArmado {
   tipo_cambio: Dec;
   tipo_cambio_origen: string | null;
   tipo_cambio_motivo: string | null;
+  /** Opcionales: lo escrito antes de la 0009 no los trae, y ahí es `GENERAL`. */
+  modo?: string | null;
+  alternativas?: boolean | null;
 }
 
 export interface FilaPartida {
@@ -130,6 +133,9 @@ export interface FilaPartida {
   precio_unitario_final: Dec;
   recibe_gastos_generales: boolean;
   gasto_manual: Dec;
+  /** Opcionales por lo mismo que `modo`: `NULL` hereda la de la cotización. */
+  moneda?: string | null;
+  asesoria_pct?: Dec;
 }
 
 export interface FilaConcepto {
@@ -396,18 +402,24 @@ export function congelar(
 }
 
 /**
- * El monto que se copia a `cotizaciones`, según la moneda del congelado.
+ * El monto que se copia a `cotizaciones`, en sus dos columnas.
  *
  * Son dos columnas independientes y no un par (monto, moneda): una cotización
  * puede llevar partidas en pesos y en dólares, y sumarlas exigiría inventar un
  * tipo de cambio. El `origen` queda dicho para las históricas, que nunca
  * pasaron por el cotizador.
+ *
+ * Se toman de `resultado.montos`: en «Totales por partida» cada moneda trae lo
+ * suyo, y con alternativas solo la mayor. En «Un solo total» da lo mismo que
+ * antes. Un congelado anterior a `montos` cae a la moneda y el total sueltos.
  */
 export function montoDeCongelado(c: Congelado): {
   montoMxn: number | null;
   montoUsd: number | null;
   origenMonto: "COTIZADOR";
 } {
+  const montos = c.resultado.montos;
+  if (montos) return { montoMxn: montos.MXN, montoUsd: montos.USD, origenMonto: "COTIZADOR" };
   return {
     montoMxn: c.moneda === "MXN" ? c.total : null,
     montoUsd: c.moneda === "USD" ? c.total : null,

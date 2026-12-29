@@ -13,6 +13,7 @@ import {
   ESCALA_MONTO,
   importeEnLetra,
   montoDeCongelado,
+  type EntradaCotizacion,
   type ResultadoCotizacion,
   type ServicioCatalogo,
   type FilaArmado,
@@ -387,19 +388,48 @@ describe("congelado viejo, sin costoNeto", () => {
 });
 
 describe("montoDeCongelado", () => {
-  const congelado = (moneda: "MXN" | "USD") =>
-    congelar(
-      { numero: 1, anio: 2026, version: 0 },
-      { moneda, partidas: [] },
-      { ...calcularCotizacion({ moneda, partidas: [] }), total: 1000 },
-      "MIL PESOS 00/100 M.N.",
-      "quien sea",
-    );
+  /** Una partida de un concepto, sin utilidad: su importe es su costo. */
+  const p = (id: string, costo: number, moneda?: "MXN" | "USD") => ({
+    id,
+    cantidad: 1,
+    conceptos: [{ codigo: id, cantidad: 1, costo }],
+    ...(moneda ? { moneda } : {}),
+  });
+  const congelado = (entrada: EntradaCotizacion) =>
+    congelar({ numero: 1, anio: 2026, version: 0 }, entrada, calcularCotizacion(entrada), "LETRA", "quien sea");
+  const TC = { valor: 20, origen: "BANXICO" as const };
 
   // Dos columnas independientes: sumarlas exigiría inventar un tipo de cambio.
-  it("llena la columna de su moneda y deja la otra en null", () => {
-    expect(montoDeCongelado(congelado("MXN"))).toEqual({ montoMxn: 1000, montoUsd: null, origenMonto: "COTIZADOR" });
-    expect(montoDeCongelado(congelado("USD"))).toEqual({ montoMxn: null, montoUsd: 1000, origenMonto: "COTIZADOR" });
+  it("un solo total: llena la columna de su moneda y deja la otra en null", () => {
+    expect(montoDeCongelado(congelado({ moneda: "MXN", partidas: [p("A", 1000)] }))).toEqual({
+      montoMxn: 1160, montoUsd: null, origenMonto: "COTIZADOR",
+    });
+    expect(montoDeCongelado(congelado({ moneda: "USD", partidas: [p("A", 1000)] }))).toEqual({
+      montoMxn: null, montoUsd: 1160, origenMonto: "COTIZADOR",
+    });
+  });
+
+  it("por partida en dos monedas: las dos columnas a la vez (la 078)", () => {
+    const e: EntradaCotizacion = {
+      modo: "POR_PARTIDA", moneda: "MXN", tipoCambio: TC, partidas: [p("M", 1000), p("U", 100, "USD")],
+    };
+    expect(montoDeCongelado(congelado(e))).toEqual({ montoMxn: 1160, montoUsd: 116, origenMonto: "COTIZADOR" });
+  });
+
+  it("con alternativas, solo la mayor, aunque sea de otra moneda", () => {
+    const e: EntradaCotizacion = {
+      modo: "POR_PARTIDA", alternativas: true, moneda: "MXN", tipoCambio: TC,
+      partidas: [p("M", 1000), p("U", 100, "USD")],
+    };
+    // 100 USD a 20 son 2,000 MXN: más que los 1,000.
+    expect(montoDeCongelado(congelado(e))).toEqual({ montoMxn: null, montoUsd: 116, origenMonto: "COTIZADOR" });
+  });
+
+  // Lo congelado antes de que existiera `montos` sigue dando su monto.
+  it("un congelado sin montos cae a la moneda y el total sueltos", () => {
+    const c = congelado({ moneda: "USD", partidas: [p("A", 1000)] });
+    delete (c.resultado as { montos?: unknown }).montos;
+    expect(montoDeCongelado(c)).toEqual({ montoMxn: null, montoUsd: 1160, origenMonto: "COTIZADOR" });
   });
 });
 

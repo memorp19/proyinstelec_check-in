@@ -32,6 +32,7 @@ import type {
   EntradaCotizacion,
   Esfuerzo,
   Gasto,
+  ModoCotizacion,
   Moneda,
   Partida,
   RepartoGastos,
@@ -71,6 +72,10 @@ export interface PartidaArmada {
   gastoManual: number | null;
   formato: "NORMAL" | "NEGRITAS" | "OCULTO";
   notas: string;
+  /** Solo en `POR_PARTIDA`. `null` hereda la de la cotización, en vivo. */
+  moneda: Moneda | null;
+  /** Solo en `POR_PARTIDA`. `null` hereda el % de la cotización, en vivo; 0 escrito es 0. */
+  asesoriaPct: number | null;
   conceptos: ConceptoArmado[];
 }
 
@@ -97,6 +102,10 @@ export interface Armado {
   asesoriaPct: number;
   ivaPct: number;
   tipoCambio: TipoCambio | null;
+  /** «Un solo total» o «Totales por partida». */
+  modo: ModoCotizacion;
+  /** Solo cuenta en `POR_PARTIDA`; se conserva al volver a `GENERAL`. */
+  alternativas: boolean;
   condiciones: Condiciones;
   documento: DatosDocumento;
   partidas: PartidaArmada[];
@@ -180,6 +189,8 @@ export function armadoDesdeFilas(filas: FilasArmado): { armado: Armado; avisos: 
       gastoManual: dec(p.gasto_manual) ?? null,
       formato: (p.formato as PartidaArmada["formato"]) ?? "NORMAL",
       notas: p.notas ?? "",
+      moneda: moneda(p.moneda),
+      asesoriaPct: dec(p.asesoria_pct ?? null) ?? null,
       conceptos: porPartida.get(p.id) ?? [],
     }));
 
@@ -203,6 +214,8 @@ export function armadoDesdeFilas(filas: FilasArmado): { armado: Armado; avisos: 
               origen: a.tipo_cambio_origen === "PREFERENTE" ? "PREFERENTE" : "BANXICO",
               ...(a.tipo_cambio_motivo ? { motivo: a.tipo_cambio_motivo } : {}),
             },
+      modo: a.modo === "POR_PARTIDA" ? "POR_PARTIDA" : "GENERAL",
+      alternativas: a.alternativas === true,
       condiciones: condiciones.valor,
       documento: documento.valor,
       partidas,
@@ -221,6 +234,35 @@ export function armadoDesdeFilas(filas: FilasArmado): { armado: Armado; avisos: 
         })),
     },
     avisos: [...condiciones.avisos, ...documento.avisos],
+  };
+}
+
+// ── La moneda de una partida ──────────────────────────────────────────────────
+
+/** En la que cierra la partida: la suya en `POR_PARTIDA`, si la trae; si no, la de la cotización. */
+export function monedaDePartida(a: Pick<Armado, "modo" | "moneda">, p: Pick<PartidaArmada, "moneda">): Moneda {
+  return (a.modo === "POR_PARTIDA" && p.moneda) || a.moneda;
+}
+
+/**
+ * Cambia la moneda de una partida **sin mover sus costos**.
+ *
+ * Un concepto sin `monedaCosto` está en la moneda de su partida. Si la partida
+ * pasa de MXN a USD y el concepto se queda vacío, sus 10,000 pesos se leen como
+ * 10,000 dólares: el precio se multiplica por el tipo de cambio sin que nadie lo
+ * decida. Por eso, antes de cambiar, los conceptos vacíos se fijan en la moneda
+ * que tenían.
+ */
+export function cambiarMonedaDePartida(
+  a: Pick<Armado, "modo" | "moneda">,
+  p: PartidaArmada,
+  nueva: Moneda | null,
+): PartidaArmada {
+  const antes = monedaDePartida(a, p);
+  return {
+    ...p,
+    moneda: nueva,
+    conceptos: p.conceptos.map((c) => (c.monedaCosto ? c : { ...c, monedaCosto: antes })),
   };
 }
 
@@ -253,7 +295,12 @@ function gastoDeArmado(g: GastoArmado): Gasto {
   };
 }
 
-function partidaDeArmado(p: PartidaArmada): Partida {
+/**
+ * `porPartida`: solo entonces viajan la moneda y el % de la partida. En
+ * `GENERAL` se quedan en el armado sin llegar al motor, y la entrada —que se
+ * congela como `parametros`— es la misma de siempre.
+ */
+function partidaDeArmado(p: PartidaArmada, porPartida: boolean): Partida {
   return {
     id: p.id,
     orden: p.orden,
@@ -267,12 +314,16 @@ function partidaDeArmado(p: PartidaArmada): Partida {
     // que es la excepción que hay que poder ver.
     ...(p.recibeGastosGenerales ? {} : { recibeGastosGenerales: false }),
     ...(p.gastoManual === null ? {} : { gastoManual: p.gastoManual }),
+    ...(porPartida && p.moneda ? { moneda: p.moneda } : {}),
+    ...(porPartida && p.asesoriaPct !== null ? { asesoriaPct: p.asesoriaPct } : {}),
   };
 }
 
 /** Lo que el motor sabe calcular. `baseNodosPorOmision` sale de `config_erp`. */
 export function entradaDeArmado(a: Armado, baseNodosPorOmision?: number): EntradaCotizacion {
+  const porPartida = a.modo === "POR_PARTIDA";
   return {
+    ...(porPartida ? { modo: "POR_PARTIDA" as const, alternativas: a.alternativas === true } : {}),
     moneda: a.moneda,
     monedaGastos: a.monedaGastos,
     reparto: a.reparto,
@@ -280,7 +331,7 @@ export function entradaDeArmado(a: Armado, baseNodosPorOmision?: number): Entrad
     ivaPct: a.ivaPct,
     ...(a.tipoCambio ? { tipoCambio: a.tipoCambio } : {}),
     ...(baseNodosPorOmision ? { baseNodosPorOmision } : {}),
-    partidas: [...a.partidas].sort((x, y) => x.orden - y.orden).map(partidaDeArmado),
+    partidas: [...a.partidas].sort((x, y) => x.orden - y.orden).map((p) => partidaDeArmado(p, porPartida)),
     gastos: a.gastos.map(gastoDeArmado),
   };
 }
@@ -309,6 +360,7 @@ export interface FilasParaEscribir {
     tipoCambio: string | null;
     tipoCambioOrigen: TipoCambio["origen"] | null;
     tipoCambioMotivo: string | null;
+    modo: ModoCotizacion; alternativas: boolean;
     condiciones: Condiciones; documento: DatosDocumento;
   };
   partidas: Array<{
@@ -316,6 +368,7 @@ export interface FilasParaEscribir {
     titulo: string; descripcion: string; cantidad: string; unidad: string;
     ajuste: string; precioUnitarioFinal: string | null; recibeGastosGenerales: boolean;
     gastoManual: string | null; formato: PartidaArmada["formato"]; notas: string | null;
+    moneda: Moneda | null; asesoriaPct: string | null;
   }>;
   conceptos: Array<{
     id: string; partidaId: string; numero: number; anio: number; version: number;
@@ -362,6 +415,9 @@ export function filasDeArmado(a: Armado): FilasParaEscribir {
       tipoCambio: a.tipoCambio ? monto(a.tipoCambio.valor) : null,
       tipoCambioOrigen: a.tipoCambio ? a.tipoCambio.origen : null,
       tipoCambioMotivo: a.tipoCambio?.motivo?.trim() || null,
+      // Lo que llegue de la pantalla se reduce a los dos valores válidos.
+      modo: a.modo === "POR_PARTIDA" ? "POR_PARTIDA" : "GENERAL",
+      alternativas: a.alternativas === true,
       condiciones: a.condiciones,
       documento: a.documento,
     },
@@ -382,6 +438,8 @@ export function filasDeArmado(a: Armado): FilasParaEscribir {
       gastoManual: monto(p.gastoManual),
       formato: p.formato,
       notas: p.notas || null,
+      moneda: moneda(p.moneda),
+      asesoriaPct: monto(p.asesoriaPct ?? null),
     })),
     conceptos: a.partidas.flatMap((p) =>
       p.conceptos.map((c, i) => ({

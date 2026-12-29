@@ -1,0 +1,196 @@
+import { describe, it, expect } from "vitest";
+import {
+  armadoDesdeFilas,
+  calcularCotizacion,
+  cambiarMonedaDePartida,
+  entradaDeArmado,
+  filasDeArmado,
+  monedaDePartida,
+  motivoParaNoMandarARevision,
+  motivoParaNoVerDocumento,
+  MOTIVO_FALTA_TIPO_CAMBIO,
+  MOTIVO_SIN_DOCUMENTO_POR_PARTIDA,
+  type Armado,
+  type FilasArmado,
+} from "@/src/lib/cotizador";
+
+/**
+ * «Totales por partida» desde el armado: lo que la 0009 guarda, cómo se lee,
+ * cómo llega al motor y lo que todavía no deja hacer. El motor en sí está en
+ * `por-partida.test.ts` y en los casos dorados.
+ */
+
+// Filas como las devuelve Postgres, ANTES de la 0009: sin los campos nuevos.
+const armadoFila = (sobre: Partial<FilasArmado["armado"]> = {}): FilasArmado["armado"] => ({
+  numero: 501, anio: 2027, version: 0,
+  moneda: "MXN", moneda_gastos: "MXN", reparto_gastos: "IGUAL",
+  asesoria_pct: "10.000000", iva_pct: "16.000000",
+  tipo_cambio: "20.000000", tipo_cambio_origen: "BANXICO", tipo_cambio_motivo: null,
+  condiciones: null, documento: null,
+  ...sobre,
+});
+
+const partidaFila = (id: string, orden: number, sobre: Partial<FilasArmado["partidas"][number]> = {}) => ({
+  id, orden, titulo: `Partida ${orden}`, descripcion: null,
+  cantidad: "1.000000", unidad: "servicio", ajuste: "0.000000",
+  precio_unitario_final: null, recibe_gastos_generales: true, gasto_manual: null,
+  formato: "NORMAL", notas: null,
+  ...sobre,
+});
+
+const conceptoFila = (id: string, partida: string, costo: string) => ({
+  id, partida_id: partida, codigo: id, descripcion_libre: null,
+  cantidad: "1.000000", unidad: "servicio", costo, costo_catalogo: costo,
+  utilidad_pct: "0.000000", moneda_costo: null,
+  horas_por_dia: null, dias_por_semana: null, ingenieros: null, semanas: null,
+  tarifa_hora: null, nodos: null, base_nodos: null, orden: 1,
+});
+
+const leer = (armado: Partial<FilasArmado["armado"]> = {}, partidas = [partidaFila("P1", 1), partidaFila("P2", 2)]) =>
+  armadoDesdeFilas({
+    armado: armadoFila(armado),
+    partidas,
+    conceptos: [conceptoFila("C1", "P1", "1000.000000"), conceptoFila("C2", "P2", "3000.000000")],
+    gastos: [],
+  }).armado;
+
+describe("las cotizaciones que ya existen (filas sin la 0009)", () => {
+  it("se leen como «Un solo total», sin alternativas, y sus partidas heredan", () => {
+    const a = leer();
+    expect([a.modo, a.alternativas]).toEqual(["GENERAL", false]);
+    expect(a.partidas.map((p) => [p.moneda, p.asesoriaPct])).toEqual([[null, null], [null, null]]);
+  });
+
+  it("llegan al motor exactamente como antes: sin modo y sin campos por partida", () => {
+    const e = entradaDeArmado(leer());
+    expect(e.modo).toBeUndefined();
+    expect(e.alternativas).toBeUndefined();
+    expect(e.partidas.every((p) => p.moneda === undefined && p.asesoriaPct === undefined)).toBe(true);
+  });
+});
+
+describe("lo que guarda la 0009", () => {
+  const porPartida = () =>
+    leer({ modo: "POR_PARTIDA", alternativas: true }, [
+      partidaFila("P1", 1, { moneda: "USD", asesoria_pct: "0.000000" }),
+      partidaFila("P2", 2, { moneda: null, asesoria_pct: null }),
+    ]);
+
+  it("se lee: modo, alternativas, y la moneda y el % de cada partida", () => {
+    const a = porPartida();
+    expect([a.modo, a.alternativas]).toEqual(["POR_PARTIDA", true]);
+    // Un 0 escrito es 0; NULL hereda. No son lo mismo.
+    expect(a.partidas.map((p) => [p.moneda, p.asesoriaPct])).toEqual([["USD", 0], [null, null]]);
+  });
+
+  /** Si esto se rompe, la cotización pierde su modo cada vez que se autoguarda. */
+  it("la ida y vuelta conserva los cuatro campos", () => {
+    const filas = filasDeArmado(porPartida());
+    expect([filas.armado.modo, filas.armado.alternativas]).toEqual(["POR_PARTIDA", true]);
+    expect(filas.partidas.map((p) => [p.moneda, p.asesoriaPct])).toEqual([["USD", "0.000000"], [null, null]]);
+
+    const vuelta = leer({ modo: filas.armado.modo, alternativas: filas.armado.alternativas }, [
+      partidaFila("P1", 1, { moneda: filas.partidas[0].moneda, asesoria_pct: filas.partidas[0].asesoriaPct }),
+      partidaFila("P2", 2, { moneda: filas.partidas[1].moneda, asesoria_pct: filas.partidas[1].asesoriaPct }),
+    ]);
+    expect(vuelta.partidas.map((p) => [p.moneda, p.asesoriaPct])).toEqual([["USD", 0], [null, null]]);
+  });
+
+  // La ruta no valida el cuerpo: lo que se escribe pasa por aquí.
+  it("lo que llegue raro de la pantalla se reduce a los valores válidos", () => {
+    const raro = {
+      ...porPartida(),
+      modo: "OTRO",
+      alternativas: "sí",
+      partidas: porPartida().partidas.map((p) => ({ ...p, moneda: "EUR" })),
+    } as unknown as Armado;
+    const filas = filasDeArmado(raro);
+    expect([filas.armado.modo, filas.armado.alternativas]).toEqual(["GENERAL", false]);
+    expect(filas.partidas.map((p) => p.moneda)).toEqual([null, null]);
+  });
+});
+
+describe("del armado al motor", () => {
+  it("en «Un solo total» la moneda y el % de cada partida se conservan sin llegar al motor", () => {
+    const a = leer({ modo: "GENERAL" }, [partidaFila("P1", 1, { moneda: "USD", asesoria_pct: "50.000000" })]);
+    expect(a.partidas[0].moneda).toBe("USD");
+    expect(entradaDeArmado(a).partidas[0]).not.toHaveProperty("moneda");
+    expect(entradaDeArmado(a).partidas[0]).not.toHaveProperty("asesoriaPct");
+  });
+
+  it("en «Totales por partida» llegan, con el modo y la marca", () => {
+    const a = leer({ modo: "POR_PARTIDA", alternativas: true }, [
+      partidaFila("P1", 1, { moneda: "USD", asesoria_pct: "5.000000" }),
+      partidaFila("P2", 2),
+    ]);
+    const e = entradaDeArmado(a);
+    expect([e.modo, e.alternativas]).toEqual(["POR_PARTIDA", true]);
+    expect(e.partidas.map((p) => [p.moneda, p.asesoriaPct])).toEqual([["USD", 5], [undefined, undefined]]);
+  });
+
+  // Decisión del 29 dic: el % vacío hereda en vivo.
+  it("una partida sin % propio sigue al % general cuando este cambia", () => {
+    const a = leer({ modo: "POR_PARTIDA" });
+    const r10 = calcularCotizacion(entradaDeArmado(a));
+    const r20 = calcularCotizacion(entradaDeArmado({ ...a, asesoriaPct: 20 }));
+    expect(r10.partidas.map((p) => p.asesoriaPct)).toEqual([10, 10]);
+    expect(r20.partidas.map((p) => p.asesoriaPct)).toEqual([20, 20]);
+  });
+});
+
+describe("la moneda de una partida", () => {
+  it("es la suya solo en «Totales por partida»", () => {
+    const a = leer({ modo: "POR_PARTIDA" }, [partidaFila("P1", 1, { moneda: "USD" }), partidaFila("P2", 2)]);
+    expect(a.partidas.map((p) => monedaDePartida(a, p))).toEqual(["USD", "MXN"]);
+    expect(monedaDePartida({ ...a, modo: "GENERAL" }, a.partidas[0])).toBe("MXN");
+  });
+
+  /**
+   * El riesgo de fondo: un concepto sin moneda está en la de su partida. Sin
+   * fijarla, cambiar la partida a USD leería sus 1,000 pesos como 1,000
+   * dólares: veinte veces el precio, sin que nadie lo decida.
+   */
+  it("cambiarla no mueve los costos: el precio pasa a la moneda nueva con el tipo de cambio", () => {
+    const a = leer({ modo: "POR_PARTIDA", asesoria_pct: "0.000000" });
+    const antes = calcularCotizacion(entradaDeArmado(a)).partidas[0];
+    expect([antes.moneda, antes.importe]).toEqual(["MXN", 1000]);
+
+    const enDolares = { ...a, partidas: [cambiarMonedaDePartida(a, a.partidas[0], "USD"), a.partidas[1]] };
+    expect(enDolares.partidas[0].conceptos[0].monedaCosto).toBe("MXN");
+    const despues = calcularCotizacion(entradaDeArmado(enDolares)).partidas[0];
+    expect([despues.moneda, despues.importe]).toEqual(["USD", 50]);
+  });
+
+  it("un concepto que ya traía su moneda no se toca", () => {
+    const a = leer({ modo: "POR_PARTIDA" });
+    const p = { ...a.partidas[0], conceptos: [{ ...a.partidas[0].conceptos[0], monedaCosto: "USD" as const }] };
+    expect(cambiarMonedaDePartida(a, p, "USD").conceptos[0].monedaCosto).toBe("USD");
+  });
+});
+
+describe("lo que «Totales por partida» todavía no deja hacer (hasta el PR B)", () => {
+  const entrada = (armado: Partial<FilasArmado["armado"]>, partidas?: ReturnType<typeof partidaFila>[]) =>
+    entradaDeArmado(leer(armado, partidas));
+
+  it("en «Un solo total», nada", () => {
+    expect(motivoParaNoVerDocumento(entrada({}))).toBeNull();
+    expect(motivoParaNoMandarARevision(entrada({}))).toBeNull();
+  });
+
+  it("en «Totales por partida», ni ver el documento ni mandar a revisión", () => {
+    const e = entrada({ modo: "POR_PARTIDA" });
+    expect(motivoParaNoVerDocumento(e)).toBe(MOTIVO_SIN_DOCUMENTO_POR_PARTIDA);
+    expect(motivoParaNoMandarARevision(e)).toBe(MOTIVO_SIN_DOCUMENTO_POR_PARTIDA);
+  });
+
+  // Va primero porque es lo que quien cotiza puede arreglar hoy, y se queda
+  // cuando llegue el documento. Cubre también las alternativas en monedas
+  // distintas: sin tipo de cambio no hay cómo saber cuál es la mayor.
+  it("sin tipo de cambio y con partidas en USD, el motivo es el tipo de cambio", () => {
+    const e = entrada(
+      { modo: "POR_PARTIDA", alternativas: true, tipo_cambio: null, tipo_cambio_origen: null },
+      [partidaFila("P1", 1), partidaFila("P2", 2, { moneda: "USD" })],
+    );
+    expect(motivoParaNoMandarARevision(e)).toBe(MOTIVO_FALTA_TIPO_CAMBIO);
+  });
+});

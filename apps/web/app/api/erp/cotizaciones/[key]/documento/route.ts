@@ -7,6 +7,7 @@ import { getArmado, guardarIdsDeDocumento } from "@/src/lib/cotizador-db";
 import { contactoParaCarta } from "@/src/lib/clientes";
 import { ensureCarpetaCotizacion, subirArchivoErp } from "@/src/lib/drive-erp";
 import { generarDocumento } from "@/src/lib/cotizador/docs/generar";
+import { entradaDeArmado, motivoParaNoVerDocumento } from "@/src/lib/cotizador";
 import {
   documentosDeGoogle,
   FaltaConfiguracionDeDocumentos,
@@ -69,6 +70,10 @@ export async function POST(req: NextRequest, { params }: { params: { key: string
       { status: 422 },
     );
   }
+  // «Totales por partida» todavía no tiene documento: el de un solo total
+  // sumaría pesos con dólares, o alternativas entre sí.
+  const bloqueo = motivoParaNoVerDocumento(entradaDeArmado(armado));
+  if (bloqueo) return NextResponse.json({ error: bloqueo }, { status: 422 });
 
   try {
     // Falla antes de tocar Drive si no hay plantilla configurada: crear la
